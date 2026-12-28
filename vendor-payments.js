@@ -1,0 +1,77 @@
+import {createHash} from 'node:crypto';
+import {settlementLedgerPost,paymentLedgerPost} from './vendor-ledger.js';
+import {locationKey} from './location-scope.js';
+import {requireBilty} from './bilty-identifier.js';
+const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
+const now=()=>new Date().toISOString();
+const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const tx=(db,fn)=>{db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}};
+const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const text=(v,label,max=120)=>{if(typeof v!=='string'||!v.trim()||v.length>max||/[\u0000-\u001f\u007f]/.test(v))fail(400,'Invalid '+label+'.');return v.trim();};
+const id=v=>{if(!/^\d+$/.test(String(v))||!Number.isSafeInteger(Number(v))||Number(v)<1)fail(400,'Invalid ID.');return Number(v);};
+const month=v=>{if(typeof v!=='string'||!/^20\d\d-(0[1-9]|1[0-2])$/.test(v))fail(400,'Invalid month.');return v;};
+const date=v=>{if(typeof v!=='string'||!/^20\d\d-\d\d-\d\d$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v)fail(400,'Invalid date.');return v;};
+const money=v=>{if(typeof v!=='string'||!/^\d{1,7}(\.\d{1,2})?$/.test(v))fail(400,'Enter a rate or amount in rupees (including explicit 0).');const [r,p='']=v.split('.');return Number(r)*100+Number(p.padEnd(2,'0'));};
+const count=v=>{if(!Number.isInteger(v)||v<0||v>10000)fail(400,'Invalid trip count.');return v;};
+const uuid=v=>{if(typeof v!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v))fail(400,'Invalid payment request ID.');return v;};
+const audit=(db,a,action,target)=>db.prepare("INSERT INTO master_audit(actor_id,action,entity,target_id,occurred_at) VALUES(?,?,'vendor_payment',?,?)").run(a.id,action,String(target),now());
+const families=['BLUE DART','BLUE DART RTO','DTDC','DTDC RTO'];
+const holdModes=['NEELESH HOLD','STAFF HOLD','SHOP HOLD'];
+function vendor(db,v){const r=db.prepare('SELECT * FROM delivery_vendors WHERE id=?').get(id(v));if(!r)fail(404,'Vendor not found.');return r;}
+function contract(db,v,m){const r=db.prepare('SELECT * FROM vendor_contracts WHERE vendor_id=? AND month=?').get(v.id,m);if(!r)fail(409,'Approve explicit terms for this vendor and month first.');return r;}
+function open(db,v,m){if(db.prepare('SELECT 1 FROM vendor_settlements WHERE vendor_id=? AND month=?').get(v.id,m))fail(409,'Month already finalized.');}
+function terms(data){
+ if(!Array.isArray(data.locations)||data.locations.length>100||!Array.isArray(data.excludedFamilies)||!Array.isArray(data.trips)||data.trips.length>30)fail(400,'Explicit locations, courier exclusions and trip rules required.');
+ const locations=data.locations.map(x=>text(x,'location')).map(x=>({name:x,key:locationKey(x)}));if(locations.some(x=>!x.key)||new Set(locations.map(x=>x.key)).size!==locations.length)fail(400,'Duplicate or invalid locations.');
+ const exclusions=data.excludedFamilies;if(exclusions.some(x=>!families.includes(x))||new Set(exclusions).size!==exclusions.length)fail(400,'Invalid courier exclusions.');
+ const trips=data.trips.map(x=>{const route=text(x.route,'route',80).toUpperCase(),included=count(x.included);if(!['DAY','MONTH'].includes(x.period))fail(400,'Choose daily or monthly included trip allowance explicitly.');return {route,included,period:x.period,rate:money(x.rate)};});
+ if(new Set(trips.map(x=>x.route)).size!==trips.length)fail(400,'Duplicate routes.');
+ const perBilty=money(data.perBilty);if(perBilty>0&&!locations.length)fail(400,'Assign delivery locations for per-bilty rates.');
+ return {fixed:money(data.fixed),deduction:money(data.deduction),perBilty,locations,exclusions,trips};
+}
+function preview(db,v,m){
+ const c=contract(db,v,m),t=JSON.parse(c.terms_json);
+ const trips=db.prepare('SELECT day,route,quantity FROM vendor_trip_counts WHERE vendor_id=? AND month=? ORDER BY day,route').all(v.id,m);
+ if(trips.some(x=>!t.trips.some(y=>y.route===x.route)))fail(409,'Existing trip records have no approved rate.');
+ const tripLines=t.trips.map(rule=>{const rows=trips.filter(x=>x.route===rule.route),quantity=rows.reduce((s,x)=>s+x.quantity,0);const charged=rule.period==='DAY'?rows.reduce((s,x)=>s+Math.max(0,x.quantity-rule.included),0):Math.max(0,quantity-rule.included);return {...rule,quantity,charged,amount:charged*rule.rate};});
+ const raw=db.prepare(`SELECT c.id,c.bilty_no,c.destination,b.courier_family,b.payment_mode,date(d.delivered_at,'+05:30') day
+ FROM delivery_records d JOIN consignments c ON c.id=d.consignment_id JOIN booking_details b ON b.consignment_id=c.id
+ WHERE d.branch_id=? AND substr(date(d.delivered_at,'+05:30'),1,7)=? AND c.status='Delivered' ORDER BY c.id`).all(v.branch_id,m);
+ const locations=new Set(t.locations.map(x=>x.key));
+ const deliveries=raw.filter(x=>locations.has(locationKey(x.destination))&&!t.exclusions.includes(x.courier_family));
+ const held=db.prepare(`SELECT h.consignment_id,h.note,c.bilty_no,c.destination,b.payment_mode,s.mode,s.amount_paise,s.collection_day,s.branch_id,s.correction_revision,c.status
+ FROM vendor_held_collections h JOIN consignments c ON c.id=h.consignment_id JOIN booking_details b ON b.consignment_id=c.id LEFT JOIN effective_staff_collections s ON s.consignment_id=c.id AND s.phase='DELIVERY'
+ WHERE h.vendor_id=? AND h.month=? ORDER BY h.consignment_id`).all(v.id,m);
+ if(held.some(h=>h.branch_id!==v.branch_id||!h.collection_day?.startsWith(m+'-')||h.status!=='Delivered'||h.payment_mode!=='TO-PAY'||!holdModes.includes(h.mode)||h.amount_paise<=0||!locations.has(locationKey(h.destination))))fail(409,'A held collection changed; review its vendor assignment before settlement.');
+ const tripAmount=tripLines.reduce((s,x)=>s+x.amount,0),deliveryAmount=t.perBilty*deliveries.length,holdAmount=held.reduce((s,x)=>s+x.amount_paise,0);
+ const gross=t.fixed+tripAmount+deliveryAmount,net=gross-t.deduction-holdAmount;
+ if(![gross,net,holdAmount].every(Number.isSafeInteger))fail(409,'Value exceeds settlement limit.');
+ const snapshot={vendorId:v.id,vendorName:v.name,branchId:v.branch_id,month:m,revision:c.revision,terms:t,trips,tripLines,deliveries,held,tripAmount,deliveryAmount,holdAmount,gross,net};
+ return {snapshot,quote:digest(snapshot)};
+}
+function details(db,v,m){const r=db.prepare('SELECT * FROM vendor_settlements WHERE vendor_id=? AND month=?').get(v.id,m);if(!r)fail(404,'Finalized settlement not found.');const payments=db.prepare('SELECT p.id,p.day,p.amount_paise,p.mode,p.reference,p.recorded_by,p.created_at,l.voucher_id ledgerVoucherId FROM vendor_disbursements p LEFT JOIN vendor_payment_ledger_posts l ON l.payment_id=p.id WHERE p.settlement_id=? ORDER BY p.id').all(r.id);const paid=payments.reduce((s,x)=>s+x.amount_paise,0);const snapshot=JSON.parse(r.snapshot_json);let sourceChanged=false;try{sourceChanged=preview(db,v,m).quote!==digest(snapshot);}catch(e){if(e.status===409)sourceChanged=true;else throw e;}const ledgerPosting=db.prepare('SELECT voucher_id,posting_date,created_at FROM vendor_ledger_posts WHERE settlement_id=?').get(r.id)??null;const liquidLedgers=db.prepare("SELECT id,code,name,subtype FROM account_ledgers WHERE branch_id=? AND type='asset' AND subtype IN('cash','bank') ORDER BY code").all(v.branch_id);return {id:r.id,snapshot,finalizedAt:r.created_at,payments,ledgerPosting,liquidLedgers,paid,pending:Math.max(0,r.net_paise-paid),vendorOwes:Math.max(0,-r.net_paise),sourceChanged};}
+export function vendorRoutes(db,a,path,method,data,url){
+ if(a.role!=='owner'||a.must_change_password)fail(403,'Vendor payment is Owner only.');
+ if(path==='/api/vendors/context'&&method==='GET')return {vendors:db.prepare('SELECT * FROM delivery_vendors ORDER BY name,id').all(),branches:db.prepare('SELECT id,name,code FROM branches WHERE active=1 ORDER BY code').all(),families};
+ if(path==='/api/vendors'&&method==='POST')return tx(db,()=>{const code=text(data.code,'vendor code',40).toUpperCase(),name=text(data.name,'vendor name'),branch=id(data.branchId);if(!db.prepare('SELECT 1 FROM branches WHERE id=? AND active=1').get(branch))fail(404,'Active branch not found.');const old=db.prepare('SELECT * FROM delivery_vendors WHERE code=?').get(code);if(old){if(old.branch_id!==branch||old.name!==name)fail(409,'Vendor code already exists.');return {vendor:old,replayed:true};}const r=db.prepare('INSERT INTO delivery_vendors(code,name,branch_id,created_by,created_at) VALUES(?,?,?,?,?)').run(code,name,branch,a.id,now());audit(db,a,'vendor_created',r.lastInsertRowid);return {vendor:vendor(db,r.lastInsertRowid)};});
+ const match=/^\/api\/vendors\/(\d+)\/(\d{4}-\d{2})(?:\/(terms|trips|holds|preview|finalize|payments|ledger|payment-ledger))?$/.exec(path);if(!match)fail(404,'Not found.');
+ const v=vendor(db,match[1]),m=month(match[2]),action=match[3];
+ if(method==='GET'&&!action){const c=db.prepare('SELECT * FROM vendor_contracts WHERE vendor_id=? AND month=?').get(v.id,m);if(db.prepare('SELECT 1 FROM vendor_settlements WHERE vendor_id=? AND month=?').get(v.id,m))return details(db,v,m);return {vendor:v,month:m,terms:c?JSON.parse(c.terms_json):null,revision:c?.revision??0};}
+ if(method==='POST'&&action==='terms')return tx(db,()=>{
+  open(db,v,m);if(data.approved!==true)fail(400,'Owner approval required.');
+  const t=terms(data),old=db.prepare('SELECT * FROM vendor_contracts WHERE vendor_id=? AND month=?').get(v.id,m);if(data.revision!==(old?.revision??0))fail(409,'Refresh terms before editing.');
+  if(db.prepare('SELECT 1 FROM vendor_trip_counts WHERE vendor_id=? AND month=?').get(v.id,m)||db.prepare('SELECT 1 FROM vendor_held_collections WHERE vendor_id=? AND month=?').get(v.id,m))fail(409,'Remove existing trip and hold assignments before changing terms.');
+  for(const l of t.locations){const other=db.prepare('SELECT vendor_id FROM vendor_locations WHERE month=? AND branch_id=? AND location_key=? AND vendor_id<>?').get(m,v.branch_id,l.key,v.id);if(other)fail(409,'Location already assigned to another vendor for this month.');}
+  db.prepare('INSERT INTO vendor_contracts(vendor_id,month,terms_json,revision,approved_by,approved_at) VALUES(?,?,?,1,?,?) ON CONFLICT(vendor_id,month) DO UPDATE SET terms_json=excluded.terms_json,revision=revision+1,approved_by=excluded.approved_by,approved_at=excluded.approved_at').run(v.id,m,JSON.stringify(t),a.id,now());
+  db.prepare('DELETE FROM vendor_locations WHERE vendor_id=? AND month=?').run(v.id,m);for(const l of t.locations)db.prepare('INSERT INTO vendor_locations VALUES(?,?,?,?,?)').run(v.id,m,v.branch_id,l.key,l.name);
+  audit(db,a,'terms_approved',v.id+':'+m);return {terms:t,revision:(old?.revision??0)+1};
+ });
+ if(method==='POST'&&action==='trips')return tx(db,()=>{open(db,v,m);const t=JSON.parse(contract(db,v,m).terms_json),day=date(data.day),route=text(data.route,'route',80).toUpperCase(),quantity=count(data.quantity);if(!day.startsWith(m+'-')||day>today()||!t.trips.some(x=>x.route===route))fail(400,'Trip date or route not approved.');if(quantity===0)db.prepare('DELETE FROM vendor_trip_counts WHERE vendor_id=? AND month=? AND day=? AND route=?').run(v.id,m,day,route);else db.prepare('INSERT INTO vendor_trip_counts VALUES(?,?,?,?,?,?,?) ON CONFLICT(vendor_id,month,day,route) DO UPDATE SET quantity=excluded.quantity,recorded_by=excluded.recorded_by,updated_at=excluded.updated_at').run(v.id,m,day,route,quantity,a.id,now());audit(db,a,'trips_recorded',v.id+':'+day+':'+route);return {ok:true};});
+ if(method==='POST'&&action==='holds')return tx(db,()=>{open(db,v,m);const t=JSON.parse(contract(db,v,m).terms_json),c=requireBilty(db,data.biltyNo);if(data.remove===true){db.prepare('DELETE FROM vendor_held_collections WHERE vendor_id=? AND month=? AND consignment_id=?').run(v.id,m,c.id);audit(db,a,'hold_removed',c.id);return {ok:true};}const note=text(data.note,'verified vendor collection reason',250),r=db.prepare(`SELECT c.destination,c.status,b.payment_mode,s.* FROM consignments c JOIN booking_details b ON b.consignment_id=c.id JOIN effective_staff_collections s ON s.consignment_id=c.id AND s.phase='DELIVERY' WHERE c.id=?`).get(c.id);if(!r||r.status!=='Delivered'||r.payment_mode!=='TO-PAY'||r.branch_id!==v.branch_id||!r.collection_day.startsWith(m+'-')||!holdModes.includes(r.mode)||r.amount_paise<=0||!t.locations.some(x=>x.key===locationKey(r.destination)))fail(409,'No eligible actual held TO-PAY collection for this vendor. Cash/UPI cannot be debited again.');const old=db.prepare('SELECT * FROM vendor_held_collections WHERE consignment_id=?').get(c.id);if(old){if(old.vendor_id!==v.id||old.month!==m||old.note!==note)fail(409,'Collection already assigned.');return {ok:true,replayed:true};}db.prepare('INSERT INTO vendor_held_collections VALUES(?,?,?,?,?,?)').run(c.id,v.id,m,note,a.id,now());audit(db,a,'hold_assigned',c.id);return {ok:true};});
+ if(method==='GET'&&action==='preview'){open(db,v,m);return preview(db,v,m);}
+ if(method==='POST'&&action==='finalize')return tx(db,()=>{const prior=db.prepare('SELECT snapshot_json FROM vendor_settlements WHERE vendor_id=? AND month=?').get(v.id,m);if(prior){if(data.confirm===true&&data.quote===digest(JSON.parse(prior.snapshot_json)))return details(db,v,m);fail(409,'Month already finalized.');}if(m>=today().slice(0,7))fail(409,'Finalize only after the month closes.');const {snapshot,quote}=preview(db,v,m);if(data.confirm!==true||data.quote!==quote)fail(409,'Review the current preview before finalization.');const r=db.prepare('INSERT INTO vendor_settlements(vendor_id,month,snapshot_json,net_paise,created_by,created_at) VALUES(?,?,?,?,?,?)').run(v.id,m,JSON.stringify(snapshot),snapshot.net,a.id,now());audit(db,a,'settlement_finalized',r.lastInsertRowid);return details(db,v,m);});
+ if(method==='POST'&&action==='ledger')return tx(db,()=>{const s=details(db,v,m);settlementLedgerPost(db,a,v,s,data);if(!s.ledgerPosting)audit(db,a,'settlement_ledger_posted',s.id);return details(db,v,m);});
+ if(method==='POST'&&action==='payment-ledger')return tx(db,()=>{const s=details(db,v,m);paymentLedgerPost(db,a,v,s,data);if(!s.payments.find(p=>p.id===data.paymentId)?.ledgerVoucherId)audit(db,a,'vendor_payment_ledger_posted',data.paymentId);return details(db,v,m);});
+ if(method==='POST'&&action==='payments')return tx(db,()=>{const s=details(db,v,m),request=uuid(data.requestId),day=date(data.day),amount=money(data.amount),mode=data.mode,reference=text(data.reference,'payment reference',200);if(!['CASH','UPI','BANK'].includes(mode)||!amount||day>today()||day<m+'-01')fail(400,'Invalid payment details.');const hash=digest({settlementId:s.id,day,amount,mode,reference}),old=db.prepare('SELECT request_hash FROM vendor_disbursements WHERE request_id=?').get(request);if(old){if(old.request_hash!==hash)fail(409,'Payment request already used.');return details(db,v,m);}if(s.sourceChanged)fail(409,'Settlement source data changed after finalization; review the difference before paying.');if(amount>s.pending)fail(409,'Payment exceeds vendor amount pending.');db.prepare('INSERT INTO vendor_disbursements(settlement_id,request_id,request_hash,day,amount_paise,mode,reference,recorded_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(s.id,request,hash,day,amount,mode,reference,a.id,now());audit(db,a,'payment_recorded',s.id);return details(db,v,m);});
+ fail(404,'Not found.');
+}

@@ -1,0 +1,35 @@
+{
+  "name": "timex-logistics",
+  "version": "0.9.4",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "create-owner": "node create-owner.js",
+    "configure-owner-otp": "node configure-owner-otp.js",
+    "prepare-deployment": "node deploy/prepare-config.mjs",
+    "backup": "node backup-cli.js create",
+    "restore": "node backup-cli.js restore",
+    "release-preflight": "node release-preflight.js",
+    "build": "node cloud/release.mjs",
+    "dev:react": "npm run build && node deploy/local-react.mjs",
+    "deploy:vercel": "npx --yes vercel@69.10.0 deploy --prod",
+    "db:migrate": "node cloud/migrate.js",
+    "db:owner": "node create-owner.js --postgres",
+    "db:export": "node cloud/export.js",
+    "db:usage": "node cloud/usage.js",
+    "test:postgres": "node cloud/pg-smoke.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

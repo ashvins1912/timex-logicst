@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#a36f36"><title>TimeX Logistics | Operations</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/operations-client.js"></script><script defer src="/manifest-client.js"></script><script defer src="/tracking-client.js"></script><script defer src="/accounting-client.js"></script><script defer src="/hr-client.js"></script><script defer src="/reports-client.js"></script><script defer src="/staff-cash-client.js"></script><script defer src="/vendor-client.js"></script><script defer src="/security-client.js"></script></head>
+<body>
+<div id="login" class="login">
+  <section class="brand-panel"><div class="wordmark"><img class="mark real-logo" src="/assets/timex-logo.jpg" alt="TimeX logo"><span>TimeX <small>LOGISTICS</small></span></div><div class="brand-content"><p>TRANSPORT MANAGEMENT</p><h1>Every shipment.<br>One system.</h1><p class="brand-sub">Booking, branch operations and business management in one connected workspace.</p><div class="road"><span></span><span></span><span></span></div></div><small>TimeX Logistics · Employee portal</small></section>
+  <section class="login-panel"><button id="login-theme" class="theme" aria-label="Toggle light or dark mode">◐</button><div class="login-card">
+    <p class="eyebrow">EMPLOYEE ACCESS</p><h2 id="login-title">Welcome back</h2><p id="login-sub" class="muted">Sign in with your employee credentials.</p>
+    <form id="login-form"><label>Employee ID<input name="employeeId" autocomplete="username" placeholder="Enter employee ID" required maxlength="80"></label><label>Password<input name="password" type="password" autocomplete="current-password" placeholder="Enter password" required maxlength="512"></label><label>OTP method<select name="otpChannel"><option value="auto">Registered default</option><option value="sms">SMS</option><option value="email">Email</option></select></label><button class="primary" type="submit">Continue to verification <span>→</span></button></form>
+    <form id="otp-form" hidden><label>Verification code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required></label><button class="primary" type="submit">Verify and sign in <span>→</span></button><button type="button" id="back" class="secondary">Back to sign in</button></form>
+    <p><a class="pdf-link" href="/track">Customer parcel tracking / पार्सल ट्रैकिंग</a></p><p role="alert" id="auth-error" class="error"></p><p class="help">Need access? Contact your branch administrator.</p>
+  </div></section>
+</div>
+<div id="workspace" class="workspace" hidden>
+  <aside class="sidebar"><div class="wordmark"><img class="mark real-logo" src="/assets/timex-logo.jpg" alt="TimeX logo"><span>TimeX <small>LOGISTICS</small></span></div><p class="nav-label">WORKSPACE</p><nav aria-label="Main navigation" id="nav"></nav><div class="sidebar-bottom"><span class="status-dot"></span> TimeX Logistics <small>Development foundation</small></div></aside>
+  <main>
+    <header class="topbar"><div><span class="muted">Workspace / </span><strong id="breadcrumb">Dashboard</strong></div><div class="top-actions"><label class="sr-only" for="branch">Branch</label><select id="branch"><option value="">All branches</option></select><button class="theme" id="theme" aria-label="Toggle light or dark mode">◐</button><span id="avatar" class="avatar"></span><button id="logout" class="secondary">Sign out</button></div></header>
+    <div class="page">
+      <section id="dashboard"><div class="heading"><div><p class="eyebrow">OPERATIONS OVERVIEW</p><h1>Dashboard</h1><p class="muted" id="greeting"></p></div><div><div class="date" id="date"></div><button id="dashboard-reports" class="secondary" type="button">Reports &amp; analytics</button></div></div>
+      <div class="notice" id="branch-notice" hidden>No branches configured yet. Create your first branch from Branches.</div>
+      <div class="metrics" id="metrics"></div>
+      <div class="analytics"><section class="panel"><div class="panel-head"><div><h2>Booking activity</h2><p class="muted">Consignments booked · Last 7 days</p></div><span class="legend"><span></span> Bookings</span></div><div id="chart" class="chart" role="img" aria-label="Bookings in the last seven days"></div></section><section class="panel"><h2>Shipment status</h2><p class="muted">Distribution across selected branches</p><div id="status-list" class="status-list"></div></section></div>
+      <section class="panel recent"><div class="panel-head"><div><h2>Recent consignments</h2><p id="recent-scope" class="muted">Latest bookings in your selected branch</p></div></div><div class="table-wrap"><table><thead><tr><th>Bilty no.</th><th>Destination</th><th>NAG</th><th>Booking date</th><th>Status</th></tr></thead><tbody id="recent"></tbody></table></div><p id="empty" class="empty" hidden>No consignments yet. Bookings will appear here once the booking module is available.</p></section>
+      <section class="panel modules"><h2>Business modules</h2><p class="muted">Manage your business and see planned modules.</p><div id="modules" class="module-grid"></div></section>
+      </section>
+      <section id="master-page" hidden>
+        <div class="heading"><div><h1 id="master-title"></h1><p id="master-subtitle" class="muted"></p></div><button id="master-add" class="primary">+ Add</button></div>
+        <p id="master-message" class="master-message" role="status" hidden></p>
+        <section id="master-editor" class="panel master-editor" hidden><div class="panel-head"><h2 id="editor-title"></h2><button id="editor-cancel" type="button" class="secondary">Cancel</button></div><form id="master-form"><div id="master-fields" class="form-grid"></div><p id="editor-error" role="alert" class="error"></p><div class="form-actions"><button id="editor-submit" class="primary" type="submit">Save</button></div></form></section>
+        <section class="panel"><div class="master-toolbar"><label class="search-label">Search <input id="master-search" placeholder="Search records"></label><label>Status <select id="master-status"><option value="">All statuses</option><option value="1">Active</option><option value="0">Inactive</option></select></label></div><div class="table-wrap"><table id="master-table"><thead id="master-head"></thead><tbody id="master-body"></tbody></table></div><p id="master-empty" class="empty" hidden></p><p id="master-count" class="muted"></p></section>
+      </section>
+      <section id="account-page" class="panel master-editor account-page" hidden><p class="eyebrow">EMPLOYEE SECURITY</p><h1>Change password</h1><p class="muted" id="account-description">Choose a strong, unique password.</p><form id="password-form"><div class="form-grid"><label>Current password<input type="password" name="currentPassword" autocomplete="current-password" required maxlength="512"></label><label>New password<input type="password" name="newPassword" autocomplete="new-password" required minlength="12" maxlength="512"></label><label>Confirm new password<input type="password" name="confirmPassword" autocomplete="new-password" required minlength="12" maxlength="512"></label></div><p id="password-error" role="alert" class="error"></p><div class="form-actions"><button class="primary" type="submit">Change password & sign in again</button></div></form></section>
+      <section id="operations-page" hidden>
+        <div class="heading"><div><h1 id="ops-title"></h1><p id="ops-subtitle" class="muted"></p></div><button id="ops-add" class="primary" type="button">+ Add</button></div>
+        <p id="ops-message" class="master-message" role="status" hidden></p>
+        <section id="ops-editor" class="panel master-editor" hidden><div class="panel-head"><h2 id="ops-editor-title"></h2><button id="ops-cancel" class="secondary" type="button">Cancel</button></div><form id="ops-form"><div id="ops-fields" class="form-grid"></div><div id="ops-total" class="notice" hidden></div><p id="ops-error" role="alert" class="error"></p><div class="form-actions"><button id="ops-save" class="primary" type="submit">Save</button></div></form></section>
+        <section id="courier-lane-panel" class="panel recent" hidden><details><summary>Courier serial lane setup (Owner)</summary><p class="muted">Assign each employee their verified 2-digit serial lane once. Do not start production until existing data and last issued serials are reconciled.</p><form id="courier-lane-form" class="form-grid"><label>Employee<select name="employeeId" required></select></label><label>Lane (01–99)<input name="lane" type="number" min="1" max="99" step="1" required></label><button type="submit" class="secondary">Assign lane</button></form><p id="courier-lane-message" role="status" class="muted"></p></details></section>
+        <section id="ops-queue" class="panel recent" hidden><div class="panel-head"><div><h2>Offline booking queue</h2><p class="muted">Temporary IDs are not final bilty numbers. Reconnect to sync.</p></div><button id="ops-sync" class="secondary" type="button">Sync now</button></div><div class="table-wrap"><table><thead><tr><th>Temporary ID</th><th>Destination</th><th>NAG</th><th>Status</th><th>Action</th></tr></thead><tbody id="queue-body"></tbody></table></div><p id="queue-empty" class="empty">No pending bookings on this device.</p></section>
+        <section class="panel">
+        <form id="booking-filters" class="booking-filters" hidden>
+         <label>Bilty No <input name="bilty" inputmode="text" pattern="[A-Za-z0-9][A-Za-z0-9.]{0,31}" maxlength="32" placeholder="Exact bilty number"></label>
+         <label>Booking Date <input name="date" type="date"></label>
+         <label>Payment Type <select name="payment"><option value="">All</option><option>TO-PAY</option><option>PAID</option><option>CREDIT</option><option>COURIER</option></select></label>
+         <label>Delivery Status <select name="status"><option value="">All</option><option>Pending</option><option>Delivered</option><option>Booked</option><option>In transit</option></select></label>
+         <div class="booking-filter-actions"><button type="submit" class="primary">Search</button><button id="booking-clear" type="button" class="secondary">Clear</button></div>
+        </form>
+        <p id="booking-summary" class="muted" aria-live="polite" hidden></p>
+        <div class="master-toolbar"><label class="search-label">Search <input id="ops-search" placeholder="Search records"></label><button id="ops-refresh" class="secondary" type="button">Refresh</button></div>
+        <div class="table-wrap"><table><thead id="ops-head"></thead><tbody id="ops-body"></tbody></table></div><p id="ops-empty" class="empty" hidden></p><p class="muted" id="ops-count"></p>
+        <nav id="booking-pages" class="booking-filter-actions" aria-label="Booking list pages" hidden><button type="button" class="secondary" id="booking-prev">Previous</button><span id="booking-page-label" aria-live="polite"></span><button type="button" class="secondary" id="booking-next">Next</button></nav>
+        </section>
+      </section>
+      <section id="manifest-page" hidden>
+        <div class="heading"><div><h1>Vehicle manifests</h1><p class="muted">Load, outscan, dispatch and receive at the destination branch.</p></div><button id="manifest-new" class="primary" type="button">+ New manifest</button></div>
+        <p id="manifest-message" class="master-message" role="status" hidden></p>
+        <section class="panel recent" id="shipment-scan-panel">
+          <h2>Shipment Inscan / Outscan</h2>
+          <p class="muted">Scan a final bilty barcode with a USB/Bluetooth keyboard scanner or enter the number. No need to search for its manifest.</p>
+          <form id="shipment-scan" class="scan-form">
+            <label>Scan action<select name="action"><option value="outscan">Shipment Outscan</option><option value="inscan">Shipment Inscan</option></select></label>
+            <label>Barcode / Bilty number<input name="biltyNo" type="text" inputmode="text" pattern="[A-Za-z0-9][A-Za-z0-9.]{0,31}" maxlength="32" required autocomplete="off" placeholder="Scan barcode"></label>
+            <label id="shipment-nag-label" hidden>Received NAG<input name="nagReceived" type="number" min="0" step="1"></label><label id="shipment-damage-label" hidden>Damaged NAG<input name="damageNag" type="number" min="0" step="1" value="0"></label><label id="shipment-exception-label" hidden>Shortage / damage reason<input name="exceptionNote" maxlength="500" placeholder="Required for discrepancy"></label>
+            <button class="primary" type="submit">Record scan</button>
+          </form>
+          <p id="shipment-scan-result" class="notice" role="status" hidden></p>
+        </section>
+
+        <section class="panel master-editor" id="manifest-editor" hidden><div class="panel-head"><h2>New vehicle manifest</h2><button class="secondary" id="manifest-close" type="button">Cancel</button></div>
+          <form id="manifest-form"><div class="form-grid">
+            <label>Origin branch<select name="originBranchId" required></select></label><label>Destination branch<select name="destinationBranchId" required></select></label><label>Vehicle<select name="vehicleId" required></select></label>
+            <label>Driver name<input name="driverName" required maxlength="100"></label><label>Driver phone<input name="driverPhone" maxlength="40"></label><label>Remarks<input name="remarks" maxlength="250"></label>
+          </div><h2 class="manifest-subheading">Select eligible consignments</h2><p class="muted">Only positive-weight bilties without pending edits or existing manifests are listed (latest 1,000).</p>
+          <div class="table-wrap"><table><thead><tr><th>Select</th><th>Bilty</th><th>Consignor</th><th>Consignee</th><th>City / goods</th><th>NAG</th><th>Weight kg</th></tr></thead><tbody id="manifest-pick"></tbody></table></div>
+          <p id="manifest-pick-empty" class="empty" hidden>No eligible consignments.</p><p id="manifest-totals" class="notice">0 selected</p><p id="manifest-error" class="error" role="alert"></p>
+          <div class="form-actions"><button class="primary" type="submit" id="manifest-save">Create manifest</button></div></form>
+        </section>
+        <section id="manifest-detail" class="panel recent" hidden>
+          <div class="panel-head"><div><h2 id="manifest-detail-title"></h2><p id="manifest-detail-route" class="muted"></p></div><div class="record-actions"><a class="secondary pdf-link" id="manifest-print" target="_blank" rel="noopener">Manifest PDF</a><button id="manifest-detail-close" class="secondary" type="button">Close</button></div></div>
+          <p class="notice" id="manifest-detail-status"></p>
+          <form id="manifest-scan" class="scan-form"><label>Scan action<select name="action" required></select></label><label>Bilty number<input name="biltyNo" type="text" inputmode="text" pattern="[A-Za-z0-9][A-Za-z0-9.]{0,31}" maxlength="32" required placeholder="Scan barcode or enter no."></label><label id="manifest-nag-label" hidden>Received NAG<input name="nagReceived" type="number" min="0" step="1"></label><label id="manifest-damage-label" hidden>Damaged NAG<input name="damageNag" type="number" min="0" step="1" value="0"></label><label id="manifest-exception-label" hidden>Shortage / damage reason<input name="exceptionNote" maxlength="500" placeholder="Required for discrepancy"></label><button class="primary" type="submit">Record scan</button></form>
+          <div class="record-actions manifest-actions"><button id="manifest-dispatch" class="primary" type="button" hidden>Dispatch vehicle</button><button id="manifest-cancel" class="secondary" type="button" hidden>Cancel draft</button></div>
+          <div class="table-wrap"><table><thead><tr><th>Bilty</th><th>Consignor / Consignee</th><th>Delivery city</th><th>NAG</th><th>Weight kg</th><th>Loaded</th><th>Outscan</th><th>Inscan</th><th>Received / damaged NAG</th><th>Print</th></tr></thead><tbody id="manifest-items"></tbody></table></div>
+          <details><summary>Scan history</summary><div id="manifest-events"></div></details>
+        </section>
+        <section class="panel"><div class="master-toolbar"><label class="search-label">Search <input id="manifest-search" placeholder="Manifest, date, vehicle or branch"></label><button id="manifest-refresh" class="secondary" type="button">Refresh</button></div><div class="table-wrap"><table><thead><tr><th>Manifest</th><th>Date</th><th>Origin → Destination</th><th>Vehicle</th><th>Bilties / NAG</th><th>Weight kg</th><th>Status</th><th>Actions</th></tr></thead><tbody id="manifest-list"></tbody></table></div><p id="manifest-empty" class="empty" hidden>No manifests.</p></section>
+      </section>
+      <section id="tracking-page" hidden>
+        <div class="heading"><div><h1>Tracking & delivery</h1><p class="muted">Find shipments, pending deliveries and receipt exceptions.</p></div></div>
+        <section class="panel">
+          <form id="tracking-search" class="scan-form"><label>Bilty number / barcode<input name="biltyNo" type="text" inputmode="text" pattern="[A-Za-z0-9][A-Za-z0-9.]{0,31}" maxlength="32" required placeholder="Enter or scan bilty"></label><button class="primary" type="submit">Track shipment</button></form>
+          <p id="tracking-message" role="status" class="notice" hidden></p>
+        </section>
+        <section id="tracking-detail" class="panel recent" hidden>
+          <div class="panel-head"><h2 id="tracking-title"></h2><button type="button" class="secondary" id="tracking-close">Close</button></div>
+          <div id="tracking-summary" class="form-grid"></div>
+          <div id="tracking-exception" class="notice" hidden></div>
+          <form id="tracking-resolve" class="master-editor" hidden><h2>Resolve receipt discrepancy</h2><p class="muted">Record actual final counts and the reason for settlement or recovery. A zero receipt closes the exception without delivery.</p><div class="form-grid">
+            <label>Confirmed received NAG<input name="receivedNag" type="number" min="0" step="1" required></label>
+            <label>Confirmed damaged NAG<input name="damageNag" type="number" min="0" step="1" required></label>
+            <label>Resolution / authorization note<input name="note" maxlength="500" required></label>
+          </div><button class="primary" type="submit">Resolve exception</button></form>
+          <form id="tracking-deliver" class="master-editor" hidden><h2>Record delivery & POD</h2><div class="form-grid">
+            <label>Receiver name<input name="receiver" required maxlength="120"></label>
+            <label>Delivered NAG<input type="number" name="deliveredNag" min="1" step="1" required></label>
+            <label>POD file (PDF/JPEG/PNG, max 5 MB)<input type="file" name="pod" accept="application/pdf,image/png,image/jpeg" required></label>
+            <label>Delivery remarks<input name="note" maxlength="500"></label>
+            <div id="delivery-collection-fields" hidden>
+              <label>Booking amount (₹)<input name="bookingAmount" readonly></label>
+              <label>Actual received amount (₹)<input name="actualReceived" type="number" inputmode="decimal" min="0" step="0.01" disabled></label>
+              <label>Amount received mode<select name="paymentStatus" disabled><option value="">Select mode</option><option>CASH</option><option>UPI</option><option>N/A</option><option>SHOP CREDIT</option><option>NEELESH HOLD</option><option>STAFF HOLD</option><option>SHOP HOLD</option></select></label>
+              <p class="muted">Only actual CASH / UPI counts in staff collection. HOLD / N/A / SHOP CREDIT are tracked separately.</p>
+            </div>
+          </div><p class="muted">For settled shortages/damage, confirm actual delivered count and obtain receiver acknowledgement in the POD.</p><button class="primary" type="submit">Confirm delivery</button></form>
+          <p id="tracking-delivery-record"></p><a id="tracking-pod" class="secondary pdf-link" hidden>Download POD</a>
+          <h2 class="manifest-subheading">Movement history</h2><div class="table-wrap"><table><thead><tr><th>Time (IST)</th><th>Event</th><th>Branch</th><th>Employee ID</th><th>Manifest</th></tr></thead><tbody id="tracking-events"></tbody></table></div>
+        </section>
+        <section class="panel recent">
+          <div class="master-toolbar"><label>Shipment report<select id="tracking-mode"><option value="pending">Pending delivery</option><option value="exceptions">Shortage / damage</option><option value="delivered">Delivered</option><option value="all">All shipments</option></select></label><button id="tracking-refresh" type="button" class="secondary">Refresh</button></div>
+          <div class="table-wrap"><table><thead><tr><th>Bilty</th><th>Booking branch</th><th>Destination</th><th>Booked NAG</th><th>Received / damaged</th><th>Status</th><th>Action</th></tr></thead><tbody id="tracking-list"></tbody></table></div>
+          <p id="tracking-empty" class="empty" hidden>No shipments in this report.</p><button id="tracking-more" class="secondary" type="button" hidden>Next 100</button>
+        </section>
+      </section>
+      <section id="accounting-page" hidden>
+        <div class="heading"><div><h1 id="accounting-title">Accounts</h1><p class="muted">Branch-wise double-entry ledger, vouchers and freight invoices.</p></div></div>
+        <section class="panel"><div class="master-toolbar"><label>Branch<select id="acct-branch"></select></label><label>Module<select id="acct-view"><option value="report">Reports & ledgers</option><option value="voucher">New voucher</option><option value="ledger">New ledger</option><option value="invoice">Freight GST billing</option><option value="courier-rate">Courier Rate Master (Owner)</option><option value="profile">GST profile (Owner)</option></select></label></div><p id="acct-message" class="notice" role="status" hidden></p></section>
+        <section class="panel recent" id="acct-report"><h2>Account reports</h2>
+          <form id="acct-report-form" class="scan-form"><label>Report<select name="type"><option value="trial">Trial balance</option><option value="pnl">Profit & loss</option><option value="branch-pnl">All branch comparison (Owner)</option><option value="balance">Balance sheet</option><option value="ledger">Ledger / party ledger</option><option value="cash">Cash book</option><option value="bank">Bank book</option><option value="outstanding">Invoice outstanding</option><option value="gst">GST register</option><option value="vouchers">Voucher register</option></select></label><label>From<input name="from" type="date" required></label><label>To / as of<input name="to" type="date" required></label><label id="acct-report-ledger">Ledger<select name="ledger"></select></label><button class="primary" type="submit">View report</button></form>
+          <p id="acct-report-summary" class="notice" hidden></p><div class="table-wrap"><table><thead id="acct-head"></thead><tbody id="acct-rows"></tbody></table></div><p id="acct-empty" class="empty" hidden>No records.</p>
+        </section>
+        <section class="panel recent" id="acct-voucher" hidden><h2>Post voucher</h2><p class="muted">Debits and credits must balance. Cash receipt is separate from billing.</p>
+          <form id="acct-voucher-form"><div class="form-grid"><label>Voucher type<select name="kind"><option value="receipt">Receipt</option><option value="payment">Payment</option><option value="contra">Contra</option><option value="journal">Journal</option></select></label><label>Date<input name="date" type="date" required></label><label>Narration<input name="narration" required maxlength="500"></label><label>Allocate receipt to invoice (optional)<input name="invoiceId" type="number" min="1" placeholder="Invoice ID from outstanding report"></label></div>
+          <div class="table-wrap"><table><thead><tr><th>Ledger</th><th>Debit (INR)</th><th>Credit (INR)</th><th></th></tr></thead><tbody id="acct-lines"></tbody></table></div><div class="record-actions"><button type="button" id="acct-add-line" class="secondary">Add line</button><button type="submit" class="primary">Post voucher</button></div><p id="acct-voucher-total" class="notice"></p></form>
+        </section>
+        <section class="panel recent" id="acct-ledger" hidden><h2>Create ledger</h2><form id="acct-ledger-form"><div class="form-grid"><label>Ledger code<input name="code" required maxlength="20"></label><label>Ledger name<input name="name" required maxlength="100"></label><label>Account group<select name="type"><option value="asset">Asset</option><option value="liability">Liability</option><option value="equity">Equity</option><option value="income">Income</option><option value="expense">Expense</option></select></label><label>Book type<select name="subtype"><option value="general">General</option><option value="cash">Cash</option><option value="bank">Bank</option></select></label></div><button class="primary" type="submit">Create ledger</button></form></section>
+        <section class="panel recent" id="acct-profile" hidden><h2>GST profile</h2><p class="muted">Owner must confirm legal supplier details and tax treatment with accountant. No rate is assumed.</p><form id="acct-profile-form"><div class="form-grid"><label>Registered legal name<input name="supplier" required maxlength="120"></label><label>Registered address<input name="address" required maxlength="250"></label><label>GSTIN<input name="gstin" required maxlength="15"></label><label>Supplier state code<input name="stateCode" required pattern="[0-9]{2}" maxlength="2"></label><label>Service accounting code (SAC)<input name="serviceCode" required maxlength="8"></label><label>Tax treatment<select name="taxMode"><option value="FCM">Forward charge</option><option value="RCM">Reverse charge</option><option value="EXEMPT">Exempt</option></select></label><label>GST rate (%)<input name="rate" type="number" min="0" max="100" step="0.01" required></label><label>Local tax<select name="localTax"><option value="SGST">CGST + SGST</option><option value="UTGST">CGST + UTGST</option></select></label><label>Bank name<input name="bankName" maxlength="100"></label><label>Account holder<input name="bankAccountName" maxlength="120"></label><label>Bank account number<input name="bankAccountNo" inputmode="numeric" maxlength="34"></label><label>IFSC code<input name="bankIfsc" maxlength="11"></label><label>Bill total<select name="roundInvoice"><option value="0">Exact paise</option><option value="1">Round to nearest rupee</option></select></label></div><label><input type="checkbox" name="confirm" required> I verified the tax configuration, optional bank details and invoice rounding policy.</label><button class="primary" type="submit">Save GST profile</button></form></section>
+        <section class="panel recent" id="acct-courier-rate" hidden><h2>Courier Rate Master</h2><p class="muted">Enter approved party and location-wise ₹/kg. Minimum applies separately to each bilty; enter 0 for no minimum. For RTO use source station.</p><form id="acct-courier-rate-form"><div class="form-grid"><label>Billing party<select name="partyId" required></select></label><label>Billing location<input name="location" required maxlength="120"></label><label>₹ per kg<input type="number" name="rate" min="0.01" step="0.01" required></label><label>Minimum ₹<input type="number" name="minimum" min="0" step="0.01" required></label><label><input type="checkbox" name="active" checked> Active</label></div><button type="submit" class="primary">Save approved rate</button></form><div class="table-wrap"><table><thead><tr><th>Party</th><th>Location</th><th>Rate/kg</th><th>Minimum</th><th>Status</th><th>Edit</th></tr></thead><tbody id="acct-courier-rates"></tbody></table></div></section>
+        <section class="panel recent" id="acct-invoice" hidden><h2>Create freight invoice</h2><p id="acct-tax-info" class="notice"></p><form id="acct-invoice-form"><div class="form-grid"><label>Billing type<select name="billingType"><option value="regular">PAID / TO-PAY / CREDIT</option><option value="courier">COURIER</option></select></label><label>Period from<input type="date" name="from"></label><label>Period to<input type="date" name="to"></label><label>Billing party<select name="partyId" required></select></label><label>Place of supply state code<input name="placeOfSupply" maxlength="2" pattern="[0-9]{2}" required></label><label>Delivery address<input name="deliveryAddress" required maxlength="250"></label><label>Payment terms<input name="terms" maxlength="300"></label></div><p class="muted">Select unbilled bilties belonging to the billing party. PAID / TO-PAY / CREDIT describe booking terms, not collection proof.</p>
+          <div class="table-wrap"><table><thead><tr><th>Select</th><th>Bilty</th><th>Mode</th><th>Destination</th><th>Goods</th><th>Freight (excl. GST)</th></tr></thead><tbody id="acct-bilties"></tbody></table></div><p id="acct-invoice-total" class="notice"></p><label><input type="checkbox" name="confirm" required> I confirm the billing party, tax treatment and selected freight items.</label><button type="submit" class="primary">Post freight invoice</button></form>
+        </section>
+        <section class="panel recent" id="acct-detail" hidden><div class="panel-head"><h2 id="acct-detail-title"></h2><button id="acct-detail-close" class="secondary" type="button">Close</button></div><p id="acct-detail-info"></p><div id="acct-detail-content"></div><div class="record-actions" id="acct-detail-actions"></div></section>
+      </section>
+      <section id="hr-page" hidden>
+        <div class="heading"><div><h1>HR &amp; Salary</h1><p class="muted">Employee records, leave, attendance and payroll.</p></div></div>
+        <section class="panel master-editor"><div class="form-grid"><label>Employee<select id="hr-employee"></select></label><label>Month<input id="hr-month" type="month"></label><label>Section<select id="hr-tab"></select></label></div><p class="notice" id="hr-message" hidden role="status"></p></section>
+        <section class="panel recent" id="hr-content"></section>
+      </section>
+      <section id="vendor-page" hidden>
+        <div class="heading"><div><h1>Vendor Payment / वेंडर हिसाब</h1><p class="muted">Monthly contract, trips, delivered bilty, held TO-PAY and payment records.</p></div></div>
+        <p id="vendor-notice" class="notice" role="status" hidden></p>
+        <section class="panel recent"><form id="vendor-select" class="form-grid"><label>Vendor<select name="vendor" required></select></label><label>Month<input name="month" type="month" required></label><button type="submit" class="primary">Open month</button></form>
+        <details><summary>Add vendor</summary><form id="vendor-add" class="form-grid"><label>Unique code<input name="code" required maxlength="40"></label><label>Name<input name="name" required maxlength="120"></label><label>Branch<select name="branchId" required></select></label><button type="submit" class="secondary">Save vendor</button></form></details></section>
+        <section id="vendor-terms-panel" class="panel recent" hidden><h2>Approved monthly terms</h2><p class="muted">Enter every agreed rate, using 0 only when explicitly agreed. Select daily/monthly included trips.</p>
+        <form id="vendor-terms"><div class="form-grid"><label>Fixed monthly ₹<input name="fixed" type="number" min="0" step="0.01" required></label><label>Monthly deduction ₹<input name="deduction" type="number" min="0" step="0.01" required></label><label>Per delivered bilty ₹<input name="perBilty" type="number" min="0" step="0.01" required></label><label>Delivery locations (comma separated)<input name="locations"></label></div><fieldset><legend>Exclude courier families (explicit check)</legend><div id="vendor-families" class="form-grid"></div></fieldset>
+        <h3>Trip rates</h3><div id="vendor-trip-rules"></div><button id="vendor-add-rule" type="button" class="secondary">+ Route rate</button><div class="form-actions"><button type="submit" class="primary">Approve terms</button></div></form></section>
+        <section id="vendor-work-panel" class="panel recent" hidden><h2>Monthly activity</h2><form id="vendor-trip-form" class="form-grid"><label>Trip date<input name="day" type="date" required></label><label>Route<select name="route" required></select></label><label>Trip count (0 removes)<input name="quantity" type="number" min="0" max="10000" step="1" required></label><button type="submit" class="secondary">Save trip count</button></form>
+        <form id="vendor-hold-form" class="form-grid"><label>Bilty No<input name="biltyNo" required maxlength="32"></label><label>Verified vendor receipt / reason<input name="note" maxlength="250"></label><label>Action<select name="action"><option value="assign">Assign held receipt</option><option value="remove">Remove assignment</option></select></label><button type="submit" class="secondary">Save hold</button></form><button id="vendor-preview" class="primary" type="button">Refresh settlement preview</button></section>
+        <section id="vendor-summary" class="panel recent" hidden><h2 id="vendor-summary-title">Settlement</h2><p id="vendor-summary-state" class="notice"></p><div class="metrics" id="vendor-metrics"></div>
+        <h3>Trip detail</h3><div class="table-wrap"><table><thead><tr><th>Day</th><th>Route</th><th>Trips</th></tr></thead><tbody id="vendor-trip-body"></tbody></table></div>
+        <h3>Delivery detail</h3><div class="table-wrap"><table><thead><tr><th>Bilty</th><th>Location</th><th>Date</th><th>Courier family</th></tr></thead><tbody id="vendor-delivery-body"></tbody></table></div>
+        <h3>Verified held TO-PAY</h3><div class="table-wrap"><table><thead><tr><th>Bilty</th><th>Location</th><th>Mode</th><th>Actual ₹</th><th>Reason</th></tr></thead><tbody id="vendor-hold-body"></tbody></table></div><button id="vendor-finalize" class="primary" type="button" hidden>Finalize reviewed month</button>
+        <section id="vendor-payment-panel" hidden><h3>Accounting ledger / लेखा</h3><p id="vendor-ledger-state" class="muted"></p><button id="vendor-ledger-post" class="secondary" type="button" hidden>Post reviewed settlement to ledger</button><p class="muted">Vendor-held receipts post to unallocated clearing, not income or an invoice. Reconcile separately. No money is transferred.</p><h3>Recorded payments</h3><div class="table-wrap"><table><thead><tr><th>Day</th><th>Amount</th><th>Mode</th><th>Reference</th><th>Accounting</th></tr></thead><tbody id="vendor-payment-body"></tbody></table></div><form id="vendor-payment-form" class="form-grid"><label>Actual payment date<input name="day" type="date" required></label><label>Amount ₹<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Mode<select name="mode"><option>CASH</option><option>UPI</option><option>BANK</option></select></label><label>Reference<input name="reference" required maxlength="200"></label><button class="secondary" type="submit">Record already-made payment</button></form></section>
+        </section>
+      </section>
+      <section id="staff-cash-page" hidden>
+        <div class="heading"><div><p class="eyebrow">COLLECTION &amp; RECONCILIATION</p><h1>Staff Cash / स्टाफ हिसाब</h1><p class="muted">PAID booking and actual TO-PAY delivery collections; Cash, UPI, deposits and pending amount.</p></div></div>
+        <section class="panel recent"><form id="staff-cash-filter"><div class="form-grid">
+          <label>From date<input name="from" type="date" required></label><label>To date<input name="to" type="date" required></label>
+          <label id="staff-cash-branch-label">Branch<select name="branch"></select></label><label id="staff-cash-employee-label">Employee<select name="employee"></select></label>
+          <label>View<select name="view"><option value="all">All entries</option><option value="pending">Pending amount only</option><option value="extra">Extra deposited</option><option value="review">Unrecorded collection</option></select></label>
+          </div><div class="form-actions"><button class="primary" type="submit">Show हिसाब</button></div></form>
+          <p id="staff-cash-notice" class="notice" role="status" hidden></p>
+        </section>
+        <div class="metrics" id="staff-cash-metrics"></div>
+        <section id="staff-cash-summary-panel" class="panel recent" hidden><h2>Daily employee balance</h2><p id="staff-cash-scope-note" class="muted"></p>
+          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Branch</th><th>Employee</th><th>Cash</th><th>UPI</th><th>Collected</th><th>Cash deposit</th><th>UPI deposit</th><th>Legacy unsplit</th><th>Deposited</th><th>Pending / Extra</th><th>Review</th><th>Action</th></tr></thead><tbody id="staff-cash-summary-body"></tbody></table></div><p id="staff-cash-page-count" class="muted"></p>
+        </section>
+        <section id="staff-cash-detail" class="panel recent" hidden><div class="panel-head"><h2 id="staff-cash-detail-title"></h2><button id="staff-cash-close-detail" type="button" class="secondary">Close</button></div>
+          <p class="muted">Only CASH / UPI are included. Pending collection method is never assumed; HOLD and SHOP CREDIT remain separate.</p>
+          <div class="table-wrap"><table><thead><tr><th>Bilty</th><th>Collection</th><th>Booking amount</th><th>Actual</th><th>Payment mode</th><th>Included</th><th>Action</th></tr></thead><tbody id="staff-cash-bilty-body"></tbody></table></div>
+          <h2 class="manifest-subheading">Deposits</h2><div class="table-wrap"><table><thead><tr><th>Deposit date</th><th>Cash</th><th>UPI</th><th>Legacy unsplit</th><th>Note</th><th>Recorded by</th><th>Action</th></tr></thead><tbody id="staff-cash-deposit-body"></tbody></table></div>
+          <button id="staff-cash-add-deposit" type="button" class="primary" hidden>+ Record deposit / जमा</button>
+        </section>
+        <section id="staff-cash-deposit-editor" class="panel recent" hidden><h2>Record deposit</h2><p id="staff-cash-deposit-target" class="muted"></p>
+          <form id="staff-cash-deposit-form"><div class="form-grid"><label>Deposit date<input name="depositDay" type="date" required></label><label>Cash (₹)<input name="cash" type="number" min="0" step="0.01" value="0" required></label><label>UPI (₹)<input name="upi" type="number" min="0" step="0.01" value="0" required></label><label>Note<input name="note" maxlength="250"></label></div><div class="form-actions"><button type="button" id="staff-cash-cancel-deposit" class="secondary">Cancel</button><button type="submit" class="primary">Save deposit</button></div></form>
+        </section>
+        <section id="staff-cash-receipt-editor" class="panel recent" hidden><h2>Review unrecorded collection</h2><p id="staff-cash-receipt-target" class="muted"></p>
+          <form id="staff-cash-receipt-form"><div class="form-grid"><label>Payment mode<select name="mode" required></select></label><label id="staff-cash-actual-label">Actual received (₹)<input type="number" name="actualAmount" min="0" step="0.01"></label></div><div class="form-actions"><button id="staff-cash-cancel-receipt" type="button" class="secondary">Cancel</button><button type="submit" class="primary">Record actual collection</button></div></form>
+        </section>
+        <section id="staff-cash-paid-editor" class="panel recent" hidden><h2>Owner-approved PAID freight correction</h2><p id="staff-cash-paid-target" class="muted"></p><p class="muted">Only unbilled, unmanifested booked PAID bilties. Original booking and receipt remain in audit history; do not use if already posted to accounting.</p>
+         <form id="staff-cash-paid-form"><div class="form-grid"><label>Rate mode<select name="rateMode"><option>NAG</option><option>WEIGHT</option><option>FIXED</option></select></label><label>Corrected rate ₹<input name="rate" type="number" min="0" step="0.01" required></label><label>Other charges ₹<input name="otherCharges" type="number" min="0" step="0.01" required></label><label>Actual payment mode<select name="mode"><option>CASH</option><option>UPI</option></select></label><label>Reason<input name="reason" required minlength="3" maxlength="250"></label><label><input type="checkbox" name="unpostedConfirmed" required> Verified: no corresponding invoice or manual accounting voucher exists.</label></div><p id="staff-cash-paid-preview" class="notice"></p><div class="form-actions"><button id="staff-cash-paid-close" type="button" class="secondary">Close</button><button type="submit" class="primary">Approve booking and receipt correction</button></div></form>
+         <h3>Original and corrected freight history</h3><div class="table-wrap"><table><thead><tr><th>Booking revision</th><th>Before</th><th>After</th><th>Reason</th><th>Approved by</th></tr></thead><tbody id="staff-cash-paid-history"></tbody></table></div>
+        </section>
+        <section id="staff-cash-correction-editor" class="panel recent" hidden><h2>Owner-approved correction</h2><p id="staff-cash-correction-target" class="muted"></p>
+          <p class="notice">Correct a mistaken original receipt or deposit only. Do not record a later HOLD collection as an earlier receipt.</p>
+          <form id="staff-cash-correction-form"><div class="form-grid">
+            <label id="staff-cash-correct-mode-label">Corrected payment mode<select name="mode"></select></label>
+            <label id="staff-cash-correct-amount-label">Corrected amount (₹)<input name="actualAmount" type="number" min="0" step="0.01"></label>
+            <label id="staff-cash-correct-cash-label">Corrected Cash deposit (₹)<input name="cash" type="number" min="0" step="0.01"></label>
+            <label id="staff-cash-correct-upi-label">Corrected UPI deposit (₹)<input name="upi" type="number" min="0" step="0.01"></label>
+            <label>Reason for correction<input name="reason" required minlength="3" maxlength="250"></label>
+          </div><div class="form-actions"><button id="staff-cash-close-correction" type="button" class="secondary">Cancel</button><button type="submit" class="primary">Approve correction</button></div></form>
+          <h2 class="manifest-subheading">Correction history</h2><div class="table-wrap"><table><thead><tr><th>Version</th><th>Previous</th><th>Corrected</th><th>Reason</th><th>Approved by</th><th>Time</th></tr></thead><tbody id="staff-cash-correction-history"></tbody></table></div>
+        </section>
+      </section>
+      <section id="reports-page" hidden>
+        <div class="heading"><div><h1>Reports &amp; Analytics</h1><p class="muted">Review operational performance and authorized financial reports.</p></div></div>
+        <section class="panel master-editor">
+          <form id="reports-form"><div class="form-grid">
+            <label>Report<select name="type" required></select></label><label>Branch<select name="branch"></select></label>
+            <label>From date<input type="date" name="from" required></label><label>To date<input type="date" name="to" required></label>
+          </div><div class="form-actions"><button class="primary" type="submit">Run report</button></div></form>
+          <p id="reports-notice" class="notice" role="status" hidden></p>
+        </section>
+        <div id="reports-summary" class="metrics"></div>
+        <section class="panel recent" id="reports-chart-panel" hidden><h2 id="reports-chart-title"></h2><div id="reports-chart"></div></section>
+        <section class="panel recent" id="reports-result" hidden><div class="panel-head"><div><h2 id="reports-title"></h2><p id="reports-note" class="muted"></p></div><div class="record-actions"><a id="reports-csv" class="secondary" download>CSV / Excel</a><a id="reports-pdf" class="secondary" target="_blank" rel="noopener">Print PDF</a></div></div><div class="table-wrap"><table><thead id="reports-head"></thead><tbody id="reports-body"></tbody></table></div><p id="reports-count" class="muted"></p></section>
+      </section>
+      <section id="security-page" hidden>
+        <div class="heading"><div><h1>Security &amp; Backup</h1><p class="muted">Owner access only. Manage encrypted backups, employee sessions and audit history.</p></div></div>
+        <section class="panel master-editor"><label>Section<select id="security-tab"><option value="backups">Encrypted backups</option><option value="sessions">Active sessions</option><option value="messaging">Messaging setup</option><option value="audit">Activity &amp; audit logs</option></select></label><p id="security-message" class="notice" role="status" hidden></p></section>
+        <section class="panel recent" id="security-content"></section>
+      </section>
+      <section id="module-page" class="panel module-page" hidden><p class="eyebrow">PLANNED MODULE</p><h1 id="module-title"></h1><p id="module-description" class="muted"></p><button id="return" class="primary">Back to dashboard</button></section>
+      <p id="dashboard-error" role="alert" class="error"></p>
+    </div>
+  </main><nav class="bottom-nav" id="bottom-nav" aria-label="Mobile navigation"></nav>
+</div>
+</body></html>

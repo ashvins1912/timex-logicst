@@ -1,0 +1,6 @@
+{
+  "deployment": "vercel",
+  "refreshSeconds": 30,
+  "rememberPreferences": true,
+  "pdf": "function"
+}

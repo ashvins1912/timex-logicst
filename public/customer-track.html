@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#a36f36"><title>TimeX Logistics | Track your parcel</title><link rel="stylesheet" href="/style.css"><script defer src="/customer-track-client.js"></script></head>
+<body class="customer-page">
+<main class="login-card customer-card">
+  <div class="wordmark"><img class="mark real-logo" src="/assets/timex-logo.jpg" alt="TimeX logo"><span>TimeX <small>LOGISTICS</small></span></div>
+  <p class="eyebrow">CUSTOMER TRACKING · पार्सल की स्थिति</p>
+  <h1>Track your parcel</h1>
+  <p class="muted">Enter the bilty number exactly as printed and the private tracking code supplied by TimeX.</p>
+  <form id="customer-track-form" action="/track" method="post" autocomplete="off">
+    <label>Bilty number / बिल्टी नंबर<input name="bilty" required maxlength="32" spellcheck="false"></label>
+    <label>Tracking code / ट्रैकिंग कोड<input name="code" type="password" required minlength="20" maxlength="20" spellcheck="false" autocapitalize="characters"></label>
+    <button class="primary" type="submit">Check shipment status</button>
+  </form>
+  <p id="customer-track-message" role="alert" class="error"></p>
+  <section id="customer-track-result" class="panel" hidden aria-live="polite"></section>
+  <p class="help">This shows confirmed shipment updates, not live vehicle location. For help, contact your booking branch.</p>
+  <a class="secondary pdf-link" href="/">Employee sign in</a>
+</main>
+</body>
+</html>

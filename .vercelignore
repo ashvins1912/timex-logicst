@@ -1,0 +1,10 @@
+data/
+backups/
+**/*.sqlite*
+**/*.timexbak
+**/*.dump
+**/*.partial
+timex-release-config/
+timex-vercel-output/
+.env*
+*.log

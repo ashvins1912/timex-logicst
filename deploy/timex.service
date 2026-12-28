@@ -1,0 +1,28 @@
+[Unit]
+Description=TimeX Logistics
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=timex
+Group=timex
+WorkingDirectory=/opt/timex/app
+EnvironmentFile=/etc/timex/timex.env
+ExecStart=/usr/bin/node /opt/timex/app/server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/timex /var/backups/timex
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

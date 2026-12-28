@@ -1,0 +1,13 @@
+# Install only during domain validation, before the TLS certificate exists.
+# Replace timex.example.invalid with the approved app hostname.
+# No application, login or customer data is served on plain HTTP.
+server {
+    listen 80;
+    server_name timex.example.invalid;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/timex-acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / { return 404; }
+}

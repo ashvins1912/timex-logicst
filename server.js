@@ -1,0 +1,293 @@
+import {allowedRestrictedRoute,restricted,shipmentPredicate} from './location-scope.js';
+import { pipeline } from 'node:stream/promises';
+import {businessDate} from './business-date.js';
+import { buildMessaging,webhookConfig,otpConfiguration } from './messaging.js';
+import {selectOtpContact} from './otp-contacts.js';
+import { BackupManager, validateBackupSettings } from './backup.js';
+import { requireOwner, securityRoutes, securityAudit } from './security.js';
+import { createServer } from 'node:http';
+import { isIP } from 'node:net';
+import { isAbsolute } from 'node:path';
+import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { openDb, verifyPassword, hashPassword } from './db.js';
+import { accessible, masterRoutes } from './masters.js';
+import { operationsRoutes } from './operations.js';
+import { manifestRoutes, biltyForPrint } from './manifest.js';
+import { renderPdf } from './printing.js';
+import {customerAccess,customerTrack} from './customer-tracking.js';
+import { trackingRoutes } from './tracking.js';
+import { hrRoutes, claimSalaryMessage, finishSalaryMessage, salaryMessageStatus } from './hr.js';
+import { reportsContext, report, reportCsv } from './reports.js';
+import { accountingRoutes } from './accounting.js';
+import {staffCashRoutes} from './staff-cash.js';
+import {vendorRoutes} from './vendor-payments.js';
+const sha = value=>createHash('sha256').update(value).digest('hex');
+const token=()=>randomBytes(32).toString('hex');
+const fail=(status,message)=>Object.assign(new Error(message),{status});
+const json=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(data));};
+const dummyHash=hashPassword(token());
+async function body(req,limit=8192){
+  if(!req.headers['content-type']?.startsWith('application/json'))throw fail(415,'Expected JSON.');
+  if(req.readableEnded&&req.body!==undefined){
+    const data=req.body;
+    if(!data||typeof data!=='object'||Array.isArray(data)||Buffer.isBuffer(data))throw fail(400,'Invalid request.');
+    if(Buffer.byteLength(JSON.stringify(data))>limit)throw fail(413,'Request too large.');
+    return data;
+  }
+  const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw fail(413,'Request too large.');chunks.push(chunk);}const raw=Buffer.concat(chunks).toString('utf8');
+  try{const data=JSON.parse(raw);if(!data||typeof data!=='object'||Array.isArray(data))throw Error();return data;}catch{throw fail(400,'Invalid request.');}
+}
+const cookie=(value,secure,maxAge)=>`timex_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure?'; Secure':''}`;
+export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token()}={}){
+  const postgres=db.dialect==="postgres";
+  const backups=postgres?null:new BackupManager(db,{...backupSettings,onEvent:(a,action,target,outcome)=>securityAudit(db,a,action,target,outcome)});
+  const otpHash=(id,code)=>createHmac('sha256',otpSecret).update(id+':'+code).digest('hex');
+  const messaging=buildMessaging({secure});
+  const delivery=deliverOtp||messaging.deliverOtp;
+  const whatsappDelivery=deliverSalaryWhatsApp||messaging.deliverSalaryWhatsApp;
+  async function sendSalaryMessage(payrollId){
+    if(!whatsappDelivery)return {status:'pending',configured:false};
+    const job=claimSalaryMessage(db,payrollId);if(!job)return {...salaryMessageStatus(db,payrollId),configured:true};
+    try{
+      const bytes=await renderPdf('salary','a4',{slip:job.slip});
+      const currentContact=db.prepare('SELECT c.number,c.consent FROM hr_whatsapp_outbox o JOIN hr_whatsapp_contacts c ON c.employee_id=o.employee_id WHERE o.payroll_id=?').get(payrollId);
+      if(!currentContact?.consent||currentContact.number!==job.recipient)throw Error('WhatsApp recipient no longer authorized');
+      const result=await whatsappDelivery({to:job.recipient,idempotencyKey:'timex-salary-'+payrollId,filename:'TimeX-Salary-'+job.slip.month+'.pdf',mimeType:'application/pdf',documentBase64:bytes.toString('base64'),salaryMonth:job.slip.month});
+      if(typeof result?.messageId!=='string'||!result.messageId.trim()||result.messageId.length>250)throw Error('Provider acceptance not confirmed');
+      finishSalaryMessage(db,payrollId,job.attempt,true,result.messageId);
+    }catch{finishSalaryMessage(db,payrollId,job.attempt,false);}
+    return {...salaryMessageStatus(db,payrollId),configured:true};
+  }
+  function clientIp(req){
+    // Only an explicitly enabled loopback reverse proxy can supply the address.
+    // Its configuration must overwrite X-Real-IP, never forward client input.
+    const peer=req.socket.remoteAddress;
+    const real=req.headers['x-real-ip'];
+    if(postgres&&process.env.VERCEL==='1'&&typeof real==='string'&&isIP(real))return real;
+    return trustLoopbackProxy&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(peer)&&typeof real==='string'&&isIP(real)?real:peer;
+  }
+  function rate(key,max,seconds){const now=Date.now();if(postgres){
+      const row=db.prepare('INSERT INTO rate_limits(key,count,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.expires>? THEN rate_limits.count+1 ELSE 1 END,expires=CASE WHEN rate_limits.expires>? THEN rate_limits.expires ELSE excluded.expires END RETURNING count').get(key,now+seconds*1000,now,now);
+      if(row.count>max)throw fail(429,'Too many attempts. Try again later.');
+      return;
+    }
+    const row=db.prepare('SELECT * FROM rate_limits WHERE key=?').get(key);if(row&&row.expires>now){if(row.count>=max)throw fail(429,'Too many attempts. Try again later.');db.prepare('UPDATE rate_limits SET count=count+1 WHERE key=?').run(key);}else db.prepare('INSERT OR REPLACE INTO rate_limits VALUES(?,?,?)').run(key,1,now+seconds*1000);}
+  function auth(req){const raw=/(?:^|;\s*)timex_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1];if(!raw)throw fail(401,'Sign in required.');
+    const employee=db.prepare('SELECT e.id,e.name,e.role,e.branch_id,e.active,e.must_change_password,e.accountant_all_branches,EXISTS(SELECT 1 FROM employee_location_scopes ls WHERE ls.employee_id=e.id) location_restricted,b.active branch_active FROM sessions s JOIN employees e ON e.id=s.employee_id LEFT JOIN branches b ON b.id=e.branch_id WHERE s.token_hash=? AND s.expires>?').get(sha(raw),Date.now());
+    if(!accessible(employee))throw fail(401,'Sign in required.');
+    // Accountant is deliberately a separate role, not a general staff/admin identity.
+    // Enforce its narrow API surface centrally, including PDFs and direct URL calls.
+    if(employee.role==='accountant'){
+      const path=new URL(req.url,'http://localhost').pathname,method=req.method;
+      if(!((method==='GET'&&path==='/api/me')||(method==='POST'&&['/api/logout','/api/account/password'].includes(path))||/^\/api\/accounts(?:\/|$)/.test(path)))throw fail(403,'Accountant access is limited to billing.');
+    }
+    if(!allowedRestrictedRoute(employee,new URL(req.url,'http://localhost').pathname,req.method))throw fail(403,'This module is not available for selected-location access.');
+    return {employee,raw};}
+  const files={'/track':['customer-track.html','text/html; charset=utf-8'],'/customer-track-client.js':['customer-track-client.js','text/javascript; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/operations-client.js':['operations-client.js','text/javascript; charset=utf-8'],'/manifest-client.js':['manifest-client.js','text/javascript; charset=utf-8'],'/tracking-client.js':['tracking-client.js','text/javascript; charset=utf-8'],'/accounting-client.js':['accounting-client.js','text/javascript; charset=utf-8'],'/hr-client.js':['hr-client.js','text/javascript; charset=utf-8'],'/reports-client.js':['reports-client.js','text/javascript; charset=utf-8'],'/staff-cash-client.js':['staff-cash-client.js','text/javascript; charset=utf-8'],'/vendor-client.js':['vendor-client.js','text/javascript; charset=utf-8'],'/security-client.js':['security-client.js','text/javascript; charset=utf-8'],'/assets/timex-logo.jpg':['assets/timex-logo.jpg','image/jpeg'],'/style.css':['style.css','text/css; charset=utf-8']};
+  const server=createServer(async(req,res)=>{
+    res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
+    try {
+      const url=new URL(req.url,'http://localhost');const path=url.pathname;
+      if(req.method==='POST'&&(['cross-site','same-site'].includes(req.headers['sec-fetch-site'])||(publicOrigin&&req.headers.origin&&req.headers.origin!==publicOrigin)))throw fail(403,'Cross-site requests blocked.');
+      if(req.method==='GET'&&path==='/api/security/messaging'){
+        requireOwner(auth(req).employee);
+        return json(res,200,{...messaging.status,otp:deliverOtp?'test-adapter':messaging.status.otp,whatsapp:deliverSalaryWhatsApp?'test-adapter':messaging.status.whatsapp});
+      }
+      if(req.method==='GET'&&path==='/healthz'){
+        try{db.prepare('SELECT 1').get();return json(res,200,{status:'ok'});}catch{return json(res,503,{status:'unavailable'});}
+      }
+      if(req.method==='GET'&&files[path]){const [file,type]=files[path];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-cache'});return res.end(await readFile(new URL('./public/'+file,import.meta.url)));}
+      if(req.method==='POST'&&path==='/api/customer-track'){
+        rate('customer-track:'+clientIp(req),30,900);
+        return json(res,200,customerTrack(db,await body(req,1024)));
+      }
+      const customerAccessMatch=/^\/api\/bookings\/(\d+)\/customer-access$/.exec(path);
+      if(customerAccessMatch&&['GET','POST'].includes(req.method)){
+        const payload=req.method==='POST'?await body(req,1024):null;
+        const {employee}=auth(req);
+        if(req.method==='POST')rate('customer-access:'+employee.id,60,900);
+        return json(res,200,customerAccess(db,employee,Number(customerAccessMatch[1]),req.method,payload));
+      }
+      if(req.method==='POST'&&path==='/api/login'){
+        const data=await body(req);const id=String(data.employeeId||'').trim().toUpperCase();const password=data.password,channel=data.otpChannel??'auto';
+        if(!['auto','sms','email'].includes(channel))throw fail(400,'Select SMS or Email.');
+        if(!id||id.length>80||typeof password!=='string'||password.length>512)throw fail(400,'Enter employee ID and password.');
+        rate('login-ip:'+clientIp(req),30,900);rate('login-id:'+id,8,900);
+        const user=db.prepare('SELECT e.*,b.active branch_active FROM employees e LEFT JOIN branches b ON b.id=e.branch_id WHERE e.id=?').get(id);
+        if(!verifyPassword(password,user?.password_hash||dummyHash)||!accessible(user)){securityAudit(db,user?.id||null,'login_password','employee','failure');throw fail(401,'Invalid employee ID or password.');}
+        const target=selectOtpContact(user,channel);if(!target)throw fail(400,'Selected OTP method is not registered. Choose your registered default or contact administrator.');
+        const challenge=token(),code=String(randomInt(100000,1000000));
+        db.prepare('DELETE FROM challenges WHERE employee_id=? OR expires<?').run(id,Date.now());
+        db.prepare('INSERT INTO challenges(id,employee_id,code_hash,expires) VALUES(?,?,?,?)').run(challenge,id,otpHash(challenge,code),Date.now()+300000);
+        try{await delivery(target.destination,code,target.channel);}catch{db.prepare('DELETE FROM challenges WHERE id=?').run(challenge);securityAudit(db,user.id,'otp_delivery','employee','failure');throw fail(503,'OTP delivery is unavailable. Contact your administrator.');}
+        return json(res,200,{challenge,expiresIn:300});
+      }
+      if(req.method==='POST'&&path==='/api/verify'){
+        const {challenge,code}=await body(req);rate('otp-ip:'+clientIp(req),40,900);
+        if(typeof challenge!=='string'||! /^[a-f0-9]{64}$/.test(challenge)||typeof code!=='string'||! /^\d{6}$/.test(code))throw fail(400,'Enter a valid six-digit code.');
+        const row=db.prepare('SELECT c.*,e.active,e.role,e.branch_id,b.active branch_active FROM challenges c JOIN employees e ON e.id=c.employee_id LEFT JOIN branches b ON b.id=e.branch_id WHERE c.id=?').get(challenge);
+        if(!row||row.expires<=Date.now()||row.attempts>=5||!accessible(row)){securityAudit(db,row?.employee_id||null,'otp_verify','employee','failure');throw fail(401,'Code expired. Sign in again.');}
+        if(!db.prepare('UPDATE challenges SET attempts=attempts+1 WHERE id=? AND attempts<5 AND expires>?').run(challenge,Date.now()).changes)throw fail(401,'Code expired.');
+        if(!timingSafeEqual(Buffer.from(row.code_hash,'hex'),Buffer.from(otpHash(challenge,code),'hex'))){securityAudit(db,row.employee_id,'otp_verify','employee','failure');throw fail(401,'Incorrect verification code.');}
+        const session=token();db.exec('BEGIN');try{if(!db.prepare('DELETE FROM challenges WHERE id=? AND expires>?').run(challenge,Date.now()).changes)throw fail(401,'Code expired.');db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(sha(session),row.employee_id,Date.now()+8*3600000);securityAudit(db,row.employee_id,'login_success','employee');db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
+        return json(res,200,{ok:true},{'Set-Cookie':cookie(session,secure,28800)});
+      }
+      if(req.method==='POST'&&path==='/api/logout'){const {raw,employee}=auth(req);db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(raw));securityAudit(db,employee.id,'logout','employee');return json(res,200,{ok:true},{'Set-Cookie':cookie('',secure,0)});}
+      if(req.method==='GET'&&path==='/api/me'){
+        const {employee}=auth(req);
+        const revision=postgres?db.prepare('SELECT revision FROM timex_meta WHERE version=28').get().revision:
+          [db.prepare('PRAGMA data_version').get().data_version,db.prepare('SELECT total_changes() n').get().n].join('.');
+        const tag='"'+createHmac('sha256',otpSecret).update(JSON.stringify([employee,revision])).digest('hex')+'"';
+        res.setHeader('ETag',tag);
+        res.setHeader('Cache-Control','private, no-store');
+        if(req.headers['if-none-match']===tag){res.writeHead(304);return res.end();}
+        return json(res,200,{employee});
+      }
+      if((req.method==='GET'||req.method==='POST')&&(/^\/api\/(branches|employees)(?:\/|$)/.test(path)||path==='/api/account/password')){
+        const payload=req.method==='POST'?await body(req):null;
+        const {employee}=auth(req);
+        if(path==='/api/account/password')rate('password:'+employee.id,8,900);
+        const result=masterRoutes(db,employee,path,req.method,payload);return json(res,200,result,path==='/api/account/password'?{'Set-Cookie':cookie('',secure,0)}:{});
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/(parties|vehicles|credit-rates|courier-lanes|bookings|booking-context|booking-edits)(?:\/|$)/.test(path)){
+        const payload=req.method==='POST'?await body(req):null;const {employee}=auth(req);
+        return json(res,200,operationsRoutes(db,employee,path,req.method,payload,url));
+      }
+      const print=/^\/api\/(bilties|manifests)\/([A-Za-z0-9.]{1,32})\/pdf$/.exec(path);
+      if(req.method==='GET'&&print){
+        const {employee}=auth(req);if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        const key=print[1]==='bilties'?print[2]:Number(print[2]);if(print[1]==='manifests'&&(!Number.isSafeInteger(key)||key<1||!/^\d+$/.test(print[2])))throw fail(400,'Invalid print ID.');
+        const kind=print[1]==='bilties'?'bilty':'manifest',format=kind==='manifest'?'a4':(url.searchParams.get('format')||'a4');
+        if(!['a4','a5','thermal','thermal58','thermal80'].includes(format))throw fail(400,'Invalid PDF format.');
+        rate('print:'+employee.id,60,60);
+        const document=kind==='bilty'?biltyForPrint(db,employee,key):manifestRoutes(db,employee,'/api/manifests/'+key,'GET',null);
+        const bytes=await renderPdf(kind,format,document);
+        const current=auth(req).employee;if(current.role!==employee.role||current.branch_id!==employee.branch_id||current.must_change_password)throw fail(403,'Print access changed. Refresh.'); // recheck role and session before sending
+        if(kind==='bilty')biltyForPrint(db,current,key);else manifestRoutes(db,current,'/api/manifests/'+key,'GET',null);
+        res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Cache-Control':'no-store','Content-Disposition':'inline; filename="timex-'+kind+'-'+(kind==='manifest'?document.manifest.manifest_no:document.bilty_no)+'-'+format+'.pdf"'});return res.end(bytes);
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/(manifests|manifest-context)(?:\/|$)/.test(path)){
+        const payload=req.method==='POST'?await body(req):null;const {employee}=auth(req);
+        return json(res,200,manifestRoutes(db,employee,path,req.method,payload));
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/tracking(?:\/|$)/.test(path)){
+        const {employee}=auth(req);
+        const isDelivery=req.method==='POST'&&/^\/api\/tracking\/[A-Za-z0-9.]{1,32}\/deliver$/.test(path);
+        if(isDelivery)rate('pod:'+employee.id,20,60);
+        const payload=req.method==='POST'?await body(req,isDelivery?7000000:8192):null;
+        // Recheck the session after the potentially large upload.
+        const actor=auth(req).employee;
+        const result=trackingRoutes(db,actor,path,req.method,payload,url);
+        if(req.method==='GET'&&path.endsWith('/pod')){
+          const extension={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.pod_type];
+          res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="timex-pod-'+path.split('/')[3]+'.'+extension+'"','Content-Length':result.pod_bytes.length,'Cache-Control':'no-store'});
+          return res.end(Buffer.from(result.pod_bytes));
+        }
+        return json(res,200,result);
+      }
+      const invoicePrint=/^\/api\/accounts\/invoices\/(\d+)\/pdf$/.exec(path);
+      if(req.method==='GET'&&invoicePrint){
+        const {employee}=auth(req);rate('print:'+employee.id,60,60);
+        const document=accountingRoutes(db,employee,'/api/accounts/invoices/'+invoicePrint[1],'GET',null,url);
+        const bytes=await renderPdf('invoice','a4',document);
+        accountingRoutes(db,auth(req).employee,'/api/accounts/invoices/'+invoicePrint[1],'GET',null,url);
+        res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Cache-Control':'no-store','Content-Disposition':'inline; filename="timex-invoice-'+document.invoice.invoice_no+'.pdf"'});
+        return res.end(bytes);
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/accounts(?:\/|$)/.test(path)){
+        const {employee}=auth(req);if(employee.must_change_password||!['owner','accountant'].includes(employee.role))throw fail(403,'Accounting permission denied.');
+        const payload=req.method==='POST'?await body(req,32768):null;
+        return json(res,200,accountingRoutes(db,auth(req).employee,path,req.method,payload,url));
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/hr(?:\/|$)/.test(path)){
+        const {employee}=auth(req);if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        if(req.method==='POST'&&path.endsWith('/whatsapp'))rate('whatsapp:'+employee.id,20,60);
+        const upload=req.method==='POST'&&path.endsWith('/documents');if(upload)rate('hr-upload:'+employee.id,20,60);
+        const payload=req.method==='POST'?await body(req,upload?7000000:16384):null;
+        const result=hrRoutes(db,auth(req).employee,path,req.method,payload,url);
+        if(result.attachment){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="timex-hr-'+result.id+'.'+({'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.mime])+'"','Cache-Control':'no-store'});return res.end(Buffer.from(result.attachment));}
+        if(req.method==='GET'&&path.endsWith('/pdf')){rate('print:'+employee.id,60,60);const bytes=await renderPdf('salary','a4',result);hrRoutes(db,auth(req).employee,path,req.method,null,url);res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Cache-Control':'no-store','Content-Disposition':'inline; filename="timex-salary-'+result.slip.id+'.pdf"'});return res.end(bytes);}
+        if(req.method==='POST'&&result.whatsappQueueId){result.whatsapp=await sendSalaryMessage(result.whatsappQueueId);delete result.whatsappQueueId;}
+        return json(res,200,result);
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/vendors(?:\/|$)/.test(path)){
+        const {employee}=auth(req);if(employee.role!=='owner'||employee.must_change_password)throw fail(403,'Vendor payment is Owner only.');
+        const payload=req.method==='POST'?await body(req,32768):null;
+        return json(res,200,vendorRoutes(db,auth(req).employee,path,req.method,payload,url));
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/staff-cash(?:\/|$)/.test(path)){
+        auth(req);
+        const payload=req.method==='POST'?await body(req,8192):null;
+        return json(res,200,staffCashRoutes(db,auth(req).employee,path,req.method,payload,url));
+      }
+      if(req.method==='GET'&&['/api/reports/context','/api/reports','/api/reports/csv','/api/reports/pdf'].includes(path)){
+        const {employee}=auth(req);if(path.endsWith('/context'))return json(res,200,reportsContext(db,employee));
+        const result=report(db,employee,url);
+        if(path.endsWith('/csv')){const bytes=Buffer.from(reportCsv(result));res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="timex-'+result.type+'-'+result.from+'.csv"','Cache-Control':'no-store','Content-Length':bytes.length});return res.end(bytes);}
+        if(path.endsWith('/pdf')){if(result.rows.length>500)throw fail(422,'PDF supports up to 500 report rows. Narrow the date range or use CSV.');rate('print:'+employee.id,60,60);const bytes=await renderPdf('report','a4',result);const current=auth(req).employee;if(current.role!==employee.role||current.branch_id!==employee.branch_id||current.must_change_password)throw fail(403,'Report access changed. Refresh.');report(db,current,url);res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'inline; filename="timex-'+result.type+'-'+result.from+'.pdf"','Cache-Control':'no-store','Content-Length':bytes.length});return res.end(bytes);}
+        return json(res,200,result);
+      }
+      if((req.method==='GET'||req.method==='POST')&&/^\/api\/security(?:\/|$)/.test(path)){
+        const {employee}=auth(req);requireOwner(employee);
+        if(postgres&&path.startsWith('/api/security/backups')){
+          if(req.method==='GET'&&path==='/api/security/backups')return json(res,200,{managed:true,configured:false,backups:[]});
+          throw fail(409,'Use the PostgreSQL export command.');
+        }
+        if(path==='/api/security/backups'&&req.method==='GET')return json(res,200,await backups.status());
+        if(path==='/api/security/backups'&&req.method==='POST'){
+          const data=await body(req);requireOwner(auth(req).employee);if(data.confirm!==true)throw fail(400,'Confirm encrypted backup creation.');
+          rate('backup:'+employee.id,4,3600);const result=await backups.create(employee.id);requireOwner(auth(req).employee);return json(res,200,{backup:result});
+        }
+        const match=/^\/api\/security\/backups\/([^/]+)$/.exec(path);
+        if(match&&req.method==='GET'){
+          rate('backup-download:'+employee.id,8,3600);const {file,size}=await backups.getFile(match[1]);try{const actor=auth(req).employee;requireOwner(actor);securityAudit(db,actor.id,'backup_downloaded',match[1]);res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+match[1]+'"','Cache-Control':'no-store','Content-Length':size});await pipeline(file.createReadStream({autoClose:false}),res);}finally{await file.close().catch(()=>{});}return;
+        }
+        const payload=req.method==='POST'?await body(req):null;
+        return json(res,200,securityRoutes(db,auth(req).employee,path,req.method,payload,url));
+      }
+      if(req.method==='GET'&&path==='/api/dashboard'){
+        const {employee}=auth(req);
+        if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        const branches=employee.role==='owner'?db.prepare('SELECT id,name,code,active FROM branches ORDER BY name').all():db.prepare('SELECT id,name,code,active FROM branches WHERE id=?').all(employee.branch_id);
+        const branch=url.searchParams.get('branch'); if(branch&&!branches.some(b=>String(b.id)===branch))throw fail(403,'Branch not available.');
+        const scope=branch?Number(branch):employee.branch_id;
+        const where=employee.role==='owner'&&!branch?'1=1':'c.branch_id=?';const filter=restricted(employee)?shipmentPredicate(employee):{sql:where,args:where==='1=1'?[]:[scope]};const args=filter.args;
+        const date=businessDate();
+        const phase=`CASE WHEN c.status='Delivered' THEN 'Delivered'
+          WHEN r.resolved_at IS NOT NULL AND r.resolved_received=0 THEN 'Exception closed'
+          WHEN r.item_id IS NOT NULL AND (r.received_nag<c.nag OR r.damaged_nag>0) AND r.resolved_at IS NULL THEN 'Exception open'
+          WHEN i.inscan_at IS NOT NULL THEN 'Pending delivery' ELSE c.status END`;
+        const scoped=`SELECT c.*, ${phase} phase FROM consignments c LEFT JOIN booking_details d ON d.consignment_id=c.id LEFT JOIN manifest_items i ON i.consignment_id=c.id AND i.released=0 LEFT JOIN manifests m ON m.id=i.manifest_id LEFT JOIN shipment_receipts r ON r.item_id=i.id WHERE ${filter.sql}`;
+        const totals=db.prepare(`WITH scoped AS (${scoped}) SELECT COUNT(*) total,COALESCE(SUM(nag),0) nag,COALESCE(SUM(phase='In transit'),0) transit,COALESCE(SUM(phase='Pending delivery' OR phase='Exception open'),0) arrived,COALESCE(SUM(phase='Pending delivery'),0) pending,COALESCE(SUM(phase='Exception open'),0) exceptions,COALESCE(SUM(phase='Exception closed'),0) closed,COALESCE(SUM(phase='Delivered'),0) delivered FROM scoped`).get(...args);
+        const trend=db.prepare(`WITH scoped AS (${scoped}) SELECT booked_on day,COUNT(*) count FROM scoped WHERE booked_on BETWEEN date(?,'-6 days') AND ? GROUP BY booked_on ORDER BY booked_on`).all(...args,date,date);
+        const recent=db.prepare(`WITH scoped AS (${scoped}) SELECT bilty_no,destination,nag,phase status,booked_on FROM scoped ORDER BY id DESC LIMIT 8`).all(...args);
+        return json(res,200,{employee,branches,totals,trend,recent,date,locationScoped:restricted(employee)});
+      }
+      json(res,404,{error:'Not found'});
+    }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Something went wrong.'});else res.end();if(!e.status)console.error('Request failed:',e.name);}
+  });
+  if(postgres)return server;
+  server.on('listening',()=>backups.start());server.on('close',()=>{backups.stop().finally(()=>db.close());});return server;
+}
+if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
+  const production=process.env.NODE_ENV==='production';
+  if(production){
+    try{
+      const origin=new URL(process.env.TIMEX_PUBLIC_ORIGIN);
+      const otpConfig=otpConfiguration(process.env);
+      const waRequested=process.env.TIMEX_WHATSAPP_WEBHOOK||process.env.TIMEX_WHATSAPP_WEBHOOK_TOKEN;
+      if(!process.env.TIMEX_DB||!isAbsolute(process.env.TIMEX_DB)||origin.protocol!=='https:'||origin.origin!==process.env.TIMEX_PUBLIC_ORIGIN||!otpConfig||(waRequested&&!webhookConfig(process.env.TIMEX_WHATSAPP_WEBHOOK,process.env.TIMEX_WHATSAPP_WEBHOOK_TOKEN))||!process.env.TIMEX_OTP_SECRET||process.env.TIMEX_OTP_SECRET.length<32||process.env.TIMEX_DEV_OTP==='1')throw Error();
+      await validateBackupSettings({dir:process.env.TIMEX_BACKUP_DIR,key:process.env.TIMEX_BACKUP_KEY,hour:process.env.TIMEX_BACKUP_HOUR});
+    }catch{console.error('Production requires an absolute persistent database path, exact HTTPS public origin, private encrypted backup directory/key, valid backup hour, approved OTP gateway or direct provider configuration and 32+ character OTP secret; development OTP must be disabled.');process.exit(1);}
+  }
+  const port=Number(process.env.PORT||3000);
+  if(!Number.isInteger(port)||port<0||port>65535){console.error('Invalid PORT.');process.exit(1);}
+  const server=makeServer();
+  server.listen(port,'127.0.0.1',()=>console.log('TimeX Logistics: http://127.0.0.1:'+server.address().port));
+  let stopping=false;
+  const shutdown=()=>{if(stopping)return;stopping=true;server.close();};
+  process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
+}
