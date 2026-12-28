@@ -1,3 +1,4 @@
+import {publicOrigin} from './cloud/environment.js';
 import {createHmac} from 'node:crypto';
 import {settings} from './cloud/settings.js';
 import {spawn} from 'node:child_process';
@@ -10,7 +11,7 @@ export async function renderPdf(kind,format,data){
    if(settings().pdf==='disabled'||!key||key.length<32)throw Object.assign(Error('PDF service is disabled.'),{status:503});
    const stamp=String(Math.floor(Date.now()/1000)),body=JSON.stringify({kind,format,data});
    const signature=createHmac('sha256',key).update(stamp+'.'+body).digest('hex');
-   const response=await fetch(new URL('/api/render',process.env.TIMEX_PUBLIC_ORIGIN),{
+   const response=await fetch(new URL('/api/render',publicOrigin()),{
      method:'POST',redirect:'error',signal:AbortSignal.timeout(25000),body,
      headers:{'Content-Type':'application/json','X-TimeX-Signature':signature,'X-TimeX-Timestamp':stamp}
    });

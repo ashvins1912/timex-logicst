@@ -49,7 +49,7 @@ test('cross-module acceptance: concurrent booking retries, approval, CREDIT secr
  await ok('manifests/shipment-scan',{action:'outscan',biltyNo:no},origin);
  await ok('manifests/'+mid+'/dispatch',{},manager);
  await ok('manifests/shipment-scan',{action:'inscan',biltyNo:no,nagReceived:3},dest);
- const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/TakAAAAASUVORK5CYII=';
+ const png='iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWP4DwYMEAoAU7oL9W/sIDEAAAAASUVORK5CYII=';
  await ok('tracking/'+no+'/deliver',{receiver:'Synthetic Receiver',deliveredNag:3,note:'Test receipt',podType:'image/png',podBase64:png},dest);
  assert.equal((await ok('tracking/'+no,undefined,dest)).shipment.status,'Delivered');
  const config=(await ok('accounts/profile',{branchId:1,supplier:'Synthetic legal entity',address:'Test address',gstin:'23ABCDE1234F1Z5',stateCode:'23',serviceCode:'9965',taxMode:'FCM',rate:'5.00',localTax:'SGST',confirm:true},owner)).profile;

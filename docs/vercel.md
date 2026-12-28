@@ -85,3 +85,19 @@ Before moving, pause writes, sync offline devices, export again, restore to a fr
 ## Engineering verification
 
 Run npm test for local regressions. For a dedicated, empty localhost PostgreSQL database run npm run db:migrate and then TIMEX_DISPOSABLE_DB=yes npm run test:postgres. The latter creates synthetic owner, branch and paid booking records. Never run it on a shared database. The Node compatibility adapter uses synchronous waits on a worker-owned PostgreSQL pool, and serializes business write transactions with a transaction-scoped advisory lock. Measure throughput and connection limits under representative load before rollout.
+
+## Compressed attachments
+
+New proof-of-delivery and HR image uploads are converted to lossy JPEG before saving. The server auto-orients, removes metadata, flattens transparency to white and stores binary bytes in SQLite BLOB or PostgreSQL BYTEA. The delivery hash covers the saved JPEG. Private downloads and portable database exports include those same bytes. No external object storage or token is required. Existing records and PDF contents are unchanged.
+
+| Property | Environment override | Default | Range |
+|---|---|---|---|
+| jpegQuality | TIMEX_JPEG_QUALITY | 38 | 10–90 |
+| jpegMaxEdge | TIMEX_JPEG_MAX_EDGE | 1600 px | 640–2400 |
+| jpegTargetKB | TIMEX_JPEG_TARGET_KB | 100 KiB | 20–512 |
+
+The target is approximate. The encoder reduces dimensions until the target is met or the long side reaches 960 px, unless the input or configured limit is smaller. Images over 3 MB are resized in the browser first to reduce request size. The server limits input to 5 MiB and 40 megapixels. The original image is not retained. Keep original evidence separately where needed and verify fine print and signatures before operational use.
+
+## First build without environment variables
+
+The project pins Node 24.x. When TIMEX_PUBLIC_ORIGIN is omitted, production uses the Vercel project production hostname and previews use the deployment hostname. For a custom domain set the exact HTTPS origin explicitly. A missing or invalid configuration builds the UI with a setup notice. The API returns HTTP 503 until its database, trusted origin and OTP settings are configured. Check the warnings in the build log, complete the settings above and redeploy. A missing PDF secret disables rendering independently. A successful frontend build alone does not verify the database or sign-in.

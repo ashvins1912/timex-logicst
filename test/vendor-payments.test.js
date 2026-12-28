@@ -33,7 +33,7 @@ test('owner vendor settlement: approved fixed, included trips, delivered bilty e
  assert.equal((await req('manifests/'+manifest.id+'/dispatch',{},manager)).status,200);
  for(const c of [held,cash,excluded]){
   assert.equal((await req('manifests/'+manifest.id+'/inscan',{biltyNo:c.bilty_no,nagReceived:1},dest)).status,200);
-  const r=await req('tracking/'+c.bilty_no+'/deliver',{receiver:'Receiver',deliveredNag:1,note:'',podType:'image/png',podBase64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/TakAAAAASUVORK5CYII=',...(c===excluded?{}:{paymentStatus:c===held?'NEELESH HOLD':'CASH',actualReceived:'100'})},dest);assert.equal(r.status,200,JSON.stringify(r.data));
+  const r=await req('tracking/'+c.bilty_no+'/deliver',{receiver:'Receiver',deliveredNag:1,note:'',podType:'image/png',podBase64:'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWP4DwYMEAoAU7oL9W/sIDEAAAAASUVORK5CYII=',...(c===excluded?{}:{paymentStatus:c===held?'NEELESH HOLD':'CASH',actualReceived:'100'})},dest);assert.equal(r.status,200,JSON.stringify(r.data));
  }
  db.prepare("UPDATE delivery_records SET delivered_at='2025-11-04T06:00:00.000Z'").run();
  db.prepare("UPDATE staff_collections SET collection_day='2025-11-04' WHERE phase='DELIVERY'").run();

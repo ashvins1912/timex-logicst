@@ -103,7 +103,7 @@ test('selected location permissions isolate bookings, inbound deliveries, prints
  const vehicleReport=await rep('vehicles');assert.equal(vehicleReport.status,200,JSON.stringify(vehicleReport.data));assert.equal(sum(vehicleReport.data.rows,'bilties'),2);assert.equal(sum(vehicleReport.data.rows,'nag'),2);
  const employeeReport=await rep('employees');assert.equal(employeeReport.status,200,JSON.stringify(employeeReport.data));assert.equal(employeeReport.data.rows.length,1);assert.match(employeeReport.data.rows[0].employee,/^STAFF/);assert.equal(sum(employeeReport.data.rows,'outscan'),2);
 
- const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/TakAAAAASUVORK5CYII=';
+ const png='iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWP4DwYMEAoAU7oL9W/sIDEAAAAASUVORK5CYII=';
  const delivery={receiver:'Test receiver',deliveredNag:1,note:'',paymentStatus:'CASH',actualReceived:'50.00',podType:'image/png',podBase64:png};
  assert.equal((await req('tracking/'+otherInbound.bilty_no+'/deliver',delivery,staff)).status,404);
  assert.equal((await req('tracking/'+inbound.bilty_no+'/deliver',delivery,staff)).data.shipment.status,'Delivered');

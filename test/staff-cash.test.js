@@ -55,7 +55,7 @@ test('staff cash reconciliation uses actual booking and delivery actors, recorde
  for(const c of [tp,held]){assert.equal((await req('manifests/'+manifest.id+'/load',{biltyNo:c.bilty_no},s1)).status,200);assert.equal((await req('manifests/'+manifest.id+'/outscan',{biltyNo:c.bilty_no},s1)).status,200);}
  assert.equal((await req('manifests/'+manifest.id+'/dispatch',{},mgr)).status,200);
  for(const c of [tp,held]){assert.equal((await req('manifests/'+manifest.id+'/inscan',{biltyNo:c.bilty_no,nagReceived:1},s2)).status,200);
- const delivery={receiver:'Receiver',deliveredNag:1,note:'',podType:'image/png',podBase64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/TakAAAAASUVORK5CYII='};
+ const delivery={receiver:'Receiver',deliveredNag:1,note:'',podType:'image/png',podBase64:'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWP4DwYMEAoAU7oL9W/sIDEAAAAASUVORK5CYII='};
  assert.equal((await req('tracking/'+c.bilty_no+'/deliver',delivery,s2)).status,400);
  assert.notEqual(db.prepare('SELECT status FROM consignments WHERE id=?').get(c.id).status,'Delivered');
  assert.equal(db.prepare('SELECT 1 FROM delivery_records WHERE consignment_id=?').get(c.id),undefined);

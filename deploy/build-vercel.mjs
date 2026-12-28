@@ -25,7 +25,7 @@ const files = [
   "vendor",
   "security",
 ];
-const modules = files
+const modules = readFileSync("public/upload.js", "utf8") + "\n" + files
   .map((name) =>
     readFileSync("public/" + name + "-client.js", "utf8")
       .replaceAll("window.Timex", "controllers.")

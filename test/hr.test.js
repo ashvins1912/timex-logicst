@@ -32,6 +32,13 @@ test('HR profile, private documents, scoped attendance, leave, salary, advance i
  const docs=(await req(p+'documents',undefined,owner)).data.documents;assert.equal(docs.length,1);assert.equal(Object.hasOwn(docs[0],'content'),false);
  const download=await fetch(base+'/api/'+p+'documents/'+docs[0].id,{headers:{Cookie:staff}});assert.equal(download.status,200);assert.equal(download.headers.get('cache-control'),'no-store');assert.equal(Buffer.from(await download.arrayBuffer()).toString('base64'),file.base64);
  assert.equal((await fetch(base+'/api/'+p+'documents/'+docs[0].id,{headers:{Cookie:other}})).status,403);
+ const photo={kind:'photo',name:'employee.png',mime:'image/png',base64:'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWP4DwYMEAoAU7oL9W/sIDEAAAAASUVORK5CYII='};
+ assert.equal((await req(p+'documents',photo,staff)).status,200);
+ const savedPhoto=db.prepare("SELECT * FROM hr_documents WHERE kind='photo'").get();
+ assert.equal(savedPhoto.name,'employee.jpg');assert.equal(savedPhoto.mime,'image/jpeg');
+ const photoResponse=await fetch(base+'/api/'+p+'documents/'+savedPhoto.id,{headers:{Cookie:staff}});
+ assert.match(photoResponse.headers.get('content-disposition'),/\.jpg/);
+ assert.deepEqual(Buffer.from(await photoResponse.arrayBuffer()),Buffer.from(savedPhoto.content));
  const mark={from:'2025-02-01',to:'2025-02-28',status:'present'};
  assert.equal((await req(p+'attendance',mark,staff)).status,403);
  assert.equal((await req('hr/employees/OTHER/attendance',mark,manager)).status,403);

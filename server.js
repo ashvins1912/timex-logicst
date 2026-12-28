@@ -1,3 +1,4 @@
+import {compressUpload} from './image-upload.js';
 import {allowedRestrictedRoute,restricted,shipmentPredicate} from './location-scope.js';
 import { pipeline } from 'node:stream/promises';
 import {businessDate} from './business-date.js';
@@ -85,7 +86,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
     }
     if(!allowedRestrictedRoute(employee,new URL(req.url,'http://localhost').pathname,req.method))throw fail(403,'This module is not available for selected-location access.');
     return {employee,raw};}
-  const files={'/track':['customer-track.html','text/html; charset=utf-8'],'/customer-track-client.js':['customer-track-client.js','text/javascript; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/operations-client.js':['operations-client.js','text/javascript; charset=utf-8'],'/manifest-client.js':['manifest-client.js','text/javascript; charset=utf-8'],'/tracking-client.js':['tracking-client.js','text/javascript; charset=utf-8'],'/accounting-client.js':['accounting-client.js','text/javascript; charset=utf-8'],'/hr-client.js':['hr-client.js','text/javascript; charset=utf-8'],'/reports-client.js':['reports-client.js','text/javascript; charset=utf-8'],'/staff-cash-client.js':['staff-cash-client.js','text/javascript; charset=utf-8'],'/vendor-client.js':['vendor-client.js','text/javascript; charset=utf-8'],'/security-client.js':['security-client.js','text/javascript; charset=utf-8'],'/assets/timex-logo.jpg':['assets/timex-logo.jpg','image/jpeg'],'/style.css':['style.css','text/css; charset=utf-8']};
+  const files={'/upload.js':['upload.js','text/javascript; charset=utf-8'],'/track':['customer-track.html','text/html; charset=utf-8'],'/customer-track-client.js':['customer-track-client.js','text/javascript; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/operations-client.js':['operations-client.js','text/javascript; charset=utf-8'],'/manifest-client.js':['manifest-client.js','text/javascript; charset=utf-8'],'/tracking-client.js':['tracking-client.js','text/javascript; charset=utf-8'],'/accounting-client.js':['accounting-client.js','text/javascript; charset=utf-8'],'/hr-client.js':['hr-client.js','text/javascript; charset=utf-8'],'/reports-client.js':['reports-client.js','text/javascript; charset=utf-8'],'/staff-cash-client.js':['staff-cash-client.js','text/javascript; charset=utf-8'],'/vendor-client.js':['vendor-client.js','text/javascript; charset=utf-8'],'/security-client.js':['security-client.js','text/javascript; charset=utf-8'],'/assets/timex-logo.jpg':['assets/timex-logo.jpg','image/jpeg'],'/style.css':['style.css','text/css; charset=utf-8']};
   const server=createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
@@ -178,6 +179,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const isDelivery=req.method==='POST'&&/^\/api\/tracking\/[A-Za-z0-9.]{1,32}\/deliver$/.test(path);
         if(isDelivery)rate('pod:'+employee.id,20,60);
         const payload=req.method==='POST'?await body(req,isDelivery?7000000:8192):null;
+        if(isDelivery)await compressUpload(payload,true);
         // Recheck the session after the potentially large upload.
         const actor=auth(req).employee;
         const result=trackingRoutes(db,actor,path,req.method,payload,url);
@@ -205,8 +207,9 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/hr(?:\/|$)/.test(path)){
         const {employee}=auth(req);if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
         if(req.method==='POST'&&path.endsWith('/whatsapp'))rate('whatsapp:'+employee.id,20,60);
-        const upload=req.method==='POST'&&path.endsWith('/documents');if(upload)rate('hr-upload:'+employee.id,20,60);
+        const upload=req.method==='POST'&&/\/documents(?:\/\d+)?$/.test(path);if(upload)rate('hr-upload:'+employee.id,20,60);
         const payload=req.method==='POST'?await body(req,upload?7000000:16384):null;
+        if(upload)await compressUpload(payload);
         const result=hrRoutes(db,auth(req).employee,path,req.method,payload,url);
         if(result.attachment){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="timex-hr-'+result.id+'.'+({'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.mime])+'"','Cache-Control':'no-store'});return res.end(Buffer.from(result.attachment));}
         if(req.method==='GET'&&path.endsWith('/pdf')){rate('print:'+employee.id,60,60);const bytes=await renderPdf('salary','a4',result);hrRoutes(db,auth(req).employee,path,req.method,null,url);res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Cache-Control':'no-store','Content-Disposition':'inline; filename="timex-salary-'+result.slip.id+'.pdf"'});return res.end(bytes);}

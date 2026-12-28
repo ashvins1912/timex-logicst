@@ -1,23 +1,21 @@
 import { makeServer } from "../server.js";
 import { postgres } from "../cloud/postgres.js";
-import { otpConfiguration } from "../messaging.js";
+import { publicOrigin, missingSettings } from "../cloud/environment.js";
 import { settings } from "../cloud/settings.js";
 export default async function handler(req, res) {
-  const origin = process.env.TIMEX_PUBLIC_ORIGIN;
+  const origin = publicOrigin();
   const secret = process.env.TIMEX_OTP_SECRET;
-  if (
-    settings().deployment !== "vercel" ||
-    !origin ||
-    !origin.startsWith("https://") ||
-    new URL(origin).origin !== origin ||
-    !secret ||
-    secret.length < 32 ||
-    !process.env.DATABASE_URL ||
-    !otpConfiguration(process.env) ||
-    process.env.TIMEX_DEV_OTP === "1"
-  ) {
-    res.writeHead(503, { "Cache-Control": "no-store" });
-    res.end("Configuration incomplete");
+  if (settings().deployment !== "vercel" || missingSettings().length) {
+    res.writeHead(503, {
+      "Content-Type": "application/json",
+      "Cache-Control": "private, no-store",
+    });
+    res.end(
+      JSON.stringify({
+        code: "SETUP_REQUIRED",
+        error: "TimeX setup is incomplete. Contact the administrator.",
+      }),
+    );
     return;
   }
   const url = new URL(req.url, "https://localhost");

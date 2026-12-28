@@ -1,22 +1,27 @@
 import { settings } from "./settings.js";
-import { otpConfiguration } from "../messaging.js";
+import { missingSettings } from "./environment.js";
 import { spawnSync } from "node:child_process";
 const config = settings();
 if (config.deployment === "vercel" && process.env.VERCEL === "1") {
-  const env = process.env,
-    origin = new URL(env.TIMEX_PUBLIC_ORIGIN);
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== env.TIMEX_PUBLIC_ORIGIN ||
-    !env.DATABASE_URL ||
-    !otpConfiguration(env) ||
-    !(env.TIMEX_OTP_SECRET?.length >= 32) ||
-    env.TIMEX_DEV_OTP === "1" ||
-    (config.pdf === "function" && !(env.TIMEX_PDF_SECRET?.length >= 32))
-  )
-    throw Error("Check TimeX environment settings. See docs/vercel.md");
+  const env = process.env;
+  const missing = missingSettings(env);
+  if (missing.length) {
+    console.warn(
+      "TimeX setup required. API will return 503 until configured: " +
+        missing.join(", "),
+    );
+  }
+  if (config.pdf === "function" && !(env.TIMEX_PDF_SECRET?.length >= 32)) {
+    console.warn(
+      "PDF rendering unavailable. Set TIMEX_PDF_SECRET (32+ characters) or TIMEX_PDF=disabled.",
+    );
+  }
   // Explicitly opt in. Never migrate a production database from a preview build.
-  if (env.VERCEL_ENV === "production" && env.TIMEX_INITIALIZE === "1") {
+  if (
+    env.VERCEL_ENV === "production" &&
+    env.TIMEX_INITIALIZE === "1" &&
+    env.DATABASE_URL?.trim()
+  ) {
     const run = spawnSync(process.execPath, ["cloud/migrate.js"], {
       stdio: "inherit",
       env: {

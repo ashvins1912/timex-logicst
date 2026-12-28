@@ -153,6 +153,7 @@ function Workspace({ employee, toggle, revision, warning }) {
   );
 }
 function App() {
+  const [setup, setSetup] = useState(false);
   const [theme, setTheme] = useState(preference),
     [employee, setEmployee] = useState(undefined),
     [warning, setWarning] = useState(""),
@@ -183,6 +184,16 @@ function App() {
       });
       if (ticket.current !== number) return;
       setWarning("");
+      if (r.status === 503) {
+        const body = await r.json().catch(() => null);
+        if (ticket.current !== number) return;
+        if (body?.code === "SETUP_REQUIRED") {
+          clear();
+          setSetup(true);
+          return;
+        }
+      }
+      setSetup(false);
       if (r.status === 401) {
         clear();
         return;
@@ -236,6 +247,29 @@ function App() {
     }, prefs.refreshSeconds * 1000);
     return () => clearInterval(id);
   }, [employee]);
+  if (setup)
+    return (
+      <main className="customer-page">
+        <section className="login-card customer-card">
+          <div className="wordmark">
+            <img
+              className="mark real-logo"
+              src="/assets/timex-logo.jpg"
+              alt=""
+            />
+            TimeX Logistics
+          </div>
+          <h1>Setup required</h1>
+          <p role="status">
+            Sign-in is unavailable until the administrator completes the server
+            configuration.
+          </p>
+          <button className="primary" onClick={() => location.reload()}>
+            Check again
+          </button>
+        </section>
+      </main>
+    );
   if (employee === undefined) return <p role="status">Opening TimeX…</p>;
   return employee ? (
     <Workspace

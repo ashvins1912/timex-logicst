@@ -2,5 +2,8 @@
   "deployment": "vercel",
   "refreshSeconds": 30,
   "rememberPreferences": true,
-  "pdf": "function"
+  "pdf": "function",
+  "jpegQuality": 38,
+  "jpegMaxEdge": 1600,
+  "jpegTargetKB": 100
 }

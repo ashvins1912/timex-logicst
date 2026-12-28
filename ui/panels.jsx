@@ -570,7 +570,7 @@ function TrackingPage() {
                 />
               </label>
               <label>
-                POD file (PDF/JPEG/PNG, max 5 MB)
+                POD file (PDF/JPEG/PNG, max 5 MB). Images are saved as compressed JPEGs.
                 <input
                   type="file"
                   name="pod"
