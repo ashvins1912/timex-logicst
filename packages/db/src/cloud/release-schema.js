@@ -1,3 +1,4 @@
+import {workbookAudit} from "./workbook-audit.js";
 import { databaseUrl } from "./transport.js";
 import pg from 'pg';
 import {SCHEMA_VERSION} from '../schema-version.js';
@@ -15,7 +16,8 @@ export async function verifyReleaseSchema(query, expected=SCHEMA_VERSION){
 export async function verifyProductionDatabase(connectionString){
   if(!connectionString?.trim())throw Error('Production database is not configured. Release blocked.');
   const client=new pg.Client({connectionString:databaseUrl(connectionString),connectionTimeoutMillis:10000,statement_timeout:10000});
-  try{await client.connect();return await verifyReleaseSchema(q=>client.query(q));}
+  try{await client.connect();const version=await verifyReleaseSchema(q=>client.query(q));
+    await workbookAudit(client);return version;}
   catch(e){if(e.message.startsWith('Production database'))throw e;throw Error('Production database connection could not be verified. Release blocked.');}
   finally{await client.end().catch(()=>{});}
 }
