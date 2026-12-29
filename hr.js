@@ -1,3 +1,4 @@
+import {decodeUpload} from './upload-policy.js';
 import {restricted} from './location-scope.js';
 import {createHash} from 'node:crypto';
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
@@ -155,7 +156,7 @@ export function hrRoutes(db,a,path,method,data,url){
   finance(a,e);
   if(method==='GET'&&key){const row=db.prepare('SELECT * FROM hr_documents WHERE employee_id=? AND id=?').get(e.id,Number(key));if(!row)fail(404,'Document not found.');return {attachment:row.content,mime:row.mime,id:row.id};}
   if(method==='GET')return {documents:db.prepare('SELECT id,kind,name,mime,length(content) size,uploaded_at FROM hr_documents WHERE employee_id=? ORDER BY kind').all(e.id)};
-  const kind=data.kind;if(!docKinds.includes(kind))fail(400,'Invalid document category.');const name=text(data.name,'file name',150);const mime=data.mime,raw=data.base64;if(typeof raw!=='string'||raw.length>7000000)fail(400,'Invalid file.');const b=Buffer.from(raw,'base64');if(!b.length||b.length>5*1024*1024||b.toString('base64')!==raw)fail(400,'Invalid file or file exceeds 5 MB.');
+  const kind=data.kind;if(!docKinds.includes(kind))fail(400,'Invalid document category.');const name=text(data.name,'file name',150);const mime=data.mime,b=decodeUpload(data.base64);
   if(!((mime==='application/pdf'&&b.subarray(0,5).toString()==='%PDF-')||(mime==='image/jpeg'&&b[0]===255&&b[1]===216&&b[2]===255)||(mime==='image/png'&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))))fail(400,'Use PDF, JPEG or PNG.');if(kind==='photo'&&mime==='application/pdf')fail(400,'Photo must be JPEG or PNG.');
   return tx(db,()=>{db.prepare('INSERT INTO hr_documents(employee_id,kind,name,mime,content,uploaded_by,uploaded_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(employee_id,kind) DO UPDATE SET name=excluded.name,mime=excluded.mime,content=excluded.content,uploaded_by=excluded.uploaded_by,uploaded_at=excluded.uploaded_at').run(e.id,kind,name,mime,b,a.id,now());db.prepare('UPDATE hr_joining SET verified_by=NULL,verified_at=NULL,revision=revision+1 WHERE employee_id=?').run(e.id);audit(db,a,'document_uploaded',e.id);return {ok:true};});
  }

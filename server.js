@@ -1,5 +1,9 @@
+import {SCHEMA_VERSION} from './schema-version.js';
+import {githubConfig,beginGithub,finishGithub,clearGithubState,readGithubChallenge,githubChallengeCookie,clearGithubChallenge,validateGithubId} from './github-auth.js';
+import {MAX_UPLOAD_JSON,sendAttachment} from './upload-policy.js';
 import {readJsonBody as body} from './request-json.js';
 import {loginOtpRequired} from './cloud/login-policy.js';
+import {verifyDocumentScan} from './document-scan.js';
 import {compressUpload} from './image-upload.js';
 import {allowedRestrictedRoute,restricted,shipmentPredicate} from './location-scope.js';
 import { pipeline } from 'node:stream/promises';
@@ -11,11 +15,11 @@ import { requireOwner, securityRoutes, securityAudit } from './security.js';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
-import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { openDb, verifyPassword, hashPassword } from './db.js';
-import { accessible, masterRoutes } from './masters.js';
+import { accessible, masterRoutes,revoke } from './masters.js';
 import { operationsRoutes } from './operations.js';
 import { manifestRoutes, biltyForPrint } from './manifest.js';
 import { renderPdf } from './printing.js';
@@ -32,9 +36,10 @@ const fail=(status,message)=>Object.assign(new Error(message),{status});
 const json=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(data));};
 const dummyHash=hashPassword(token());
 const cookie=(value,secure,maxAge)=>`timex_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure?'; Secure':''}`;
-export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token()}={}){
+export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token(),githubAuthConfig,githubFetch=fetch}={}){
   const postgres=db.dialect==="postgres";
   const otpRequired=loginOtpRequired();
+  const github=githubAuthConfig??githubConfig(publicOrigin);
   const backups=postgres?null:new BackupManager(db,{...backupSettings,onEvent:(a,action,target,outcome)=>securityAudit(db,a,action,target,outcome)});
   const otpHash=(id,code)=>createHmac('sha256',otpSecret).update(id+':'+code).digest('hex');
   const messaging=buildMessaging({secure});
@@ -80,6 +85,10 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
     return {employee,raw};}
   const files={'/upload.js':['upload.js','text/javascript; charset=utf-8'],'/track':['customer-track.html','text/html; charset=utf-8'],'/customer-track-client.js':['customer-track-client.js','text/javascript; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/operations-client.js':['operations-client.js','text/javascript; charset=utf-8'],'/manifest-client.js':['manifest-client.js','text/javascript; charset=utf-8'],'/tracking-client.js':['tracking-client.js','text/javascript; charset=utf-8'],'/accounting-client.js':['accounting-client.js','text/javascript; charset=utf-8'],'/hr-client.js':['hr-client.js','text/javascript; charset=utf-8'],'/reports-client.js':['reports-client.js','text/javascript; charset=utf-8'],'/staff-cash-client.js':['staff-cash-client.js','text/javascript; charset=utf-8'],'/vendor-client.js':['vendor-client.js','text/javascript; charset=utf-8'],'/security-client.js':['security-client.js','text/javascript; charset=utf-8'],'/assets/timex-logo.jpg':['assets/timex-logo.jpg','image/jpeg'],'/style.css':['style.css','text/css; charset=utf-8']};
   const server=createServer(async(req,res)=>{
+    const requestId=randomUUID(),started=Date.now();
+    res.setHeader('X-Request-Id',requestId);
+    const moduleName=(()=>{try{const p=new URL(req.url,'http://localhost').pathname.split('/')[2];return ['login','verify','auth','me','logout','dashboard','branches','employees','bookings','manifests','tracking','hr','accounts','reports','security','staff-cash','vendors','booking-context','manifest-context'].includes(p)?p:'other';}catch{return 'other';}})();
+    res.once?.('finish',()=>{const duration=Date.now()-started;if(res.statusCode>=500||duration>=2000)console.warn(JSON.stringify({event:'http_request',requestId,module:moduleName,status:res.statusCode,durationMs:duration}));});
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
     let authStage;
@@ -91,7 +100,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         return json(res,200,{...messaging.status,otp:deliverOtp?'test-adapter':messaging.status.otp,whatsapp:deliverSalaryWhatsApp?'test-adapter':messaging.status.whatsapp});
       }
       if(req.method==='GET'&&path==='/healthz'){
-        try{db.prepare('SELECT 1').get();return json(res,200,{status:'ok'});}catch{return json(res,503,{status:'unavailable'});}
+        try{db.prepare('SELECT 1').get();if(postgres){const meta=db.prepare('SELECT version FROM timex_meta').get();if(meta?.version!==SCHEMA_VERSION)return json(res,503,{status:'unavailable'});return json(res,200,{status:'ok',schemaVersion:SCHEMA_VERSION});}return json(res,200,{status:'ok'});}catch{return json(res,503,{status:'unavailable'});}
       }
       if(req.method==='GET'&&files[path]){const [file,type]=files[path];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-cache'});return res.end(await readFile(new URL('./public/'+file,import.meta.url)));}
       if(req.method==='POST'&&path==='/api/customer-track'){
@@ -106,6 +115,41 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         return json(res,200,customerAccess(db,employee,Number(customerAccessMatch[1]),req.method,payload));
       }
       if(req.method==='GET'&&path==='/api/auth/config')return json(res,200,{otpRequired});
+      if(req.method==='GET'&&path==='/api/auth/github/status'){
+        const challenge=github?readGithubChallenge(req):null;
+        return json(res,200,{enabled:!!github,challenge},{'Set-Cookie':clearGithubChallenge()});
+      }
+      if(req.method==='GET'&&path==='/api/auth/github/start'){
+        rate('github-start:'+clientIp(req),12,900);
+        const start=beginGithub(db,github,otpSecret);
+        res.writeHead(303,{'Location':start.url,'Cache-Control':'no-store','Set-Cookie':start.cookie});return res.end();
+      }
+      if(req.method==='GET'&&path==='/api/auth/github/callback'){
+        let user=null,challenge=null,code=null,target=null,session=null;
+        try{
+          rate('github-callback:'+clientIp(req),20,900);
+          const identity=await finishGithub(db,github,otpSecret,req,url,{fetcher:githubFetch});
+          db.exec('BEGIN IMMEDIATE');try{
+            user=db.prepare('SELECT e.*,b.active branch_active FROM github_identities g JOIN employees e ON e.id=g.employee_id LEFT JOIN branches b ON b.id=e.branch_id WHERE g.github_user_id=?').get(identity);
+            if(!accessible(user))throw fail(401,'GitHub account is not approved for TimeX.');
+            const id=user.id;db.prepare('DELETE FROM challenges WHERE employee_id=? OR expires<?').run(id,Date.now());
+            if(otpRequired){
+              target=selectOtpContact(user,'auto');if(!target)throw fail(400,'No verified OTP contact is configured.');
+              challenge=token();code=String(randomInt(100000,1000000));
+              db.prepare('INSERT INTO challenges(id,employee_id,code_hash,expires) VALUES(?,?,?,?)').run(challenge,id,otpHash(challenge,code),Date.now()+300000);
+              securityAudit(db,id,'github_otp_challenge','employee');
+            }else{
+              session='pwd.'+token();db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(sha(session),id,Date.now()+3600000);securityAudit(db,id,'github_login_password_only_policy','employee');
+            }
+            db.exec('COMMIT');
+          }catch(e){db.exec('ROLLBACK');throw e;}
+          if(challenge){try{await delivery(target.destination,code,target.channel);}catch{db.prepare('DELETE FROM challenges WHERE id=?').run(challenge);throw fail(503,'OTP delivery unavailable.');}}
+          res.writeHead(303,{'Location':'/','Cache-Control':'no-store','Set-Cookie':[clearGithubState(),challenge?githubChallengeCookie(challenge):cookie(session,secure,3600)]});return res.end();
+        }catch{
+          if(user)securityAudit(db,user.id,'github_login_failed','employee','failure');
+          res.writeHead(303,{'Location':'/?github=failed','Cache-Control':'no-store','Set-Cookie':[clearGithubState(),clearGithubChallenge()]});return res.end();
+        }
+      }
       if(req.method==='POST'&&path==='/api/login'){
         authStage='login:body';
         const data=await body(req);const id=String(data.employeeId||'').trim().toUpperCase();const password=data.password,channel=data.otpChannel??'auto';
@@ -159,7 +203,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(req.method==='POST'&&path==='/api/logout'){const {raw,employee}=auth(req);db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(raw));securityAudit(db,employee.id,'logout','employee');return json(res,200,{ok:true},{'Set-Cookie':cookie('',secure,0)});}
       if(req.method==='GET'&&path==='/api/me'){
         const {employee}=auth(req);
-        const revision=postgres?db.prepare('SELECT revision FROM timex_meta').get().revision:
+        const revision=postgres?db.prepare('SELECT revision FROM timex_meta WHERE version=?').get(SCHEMA_VERSION).revision:
           [db.prepare('PRAGMA data_version').get().data_version,db.prepare('SELECT total_changes() n').get().n].join('.');
         const tag='"'+createHmac('sha256',otpSecret).update(JSON.stringify([employee,revision])).digest('hex')+'"';
         res.setHeader('ETag',tag);
@@ -198,15 +242,14 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const {employee}=auth(req);
         const isDelivery=req.method==='POST'&&/^\/api\/tracking\/[A-Za-z0-9.]{1,32}\/deliver$/.test(path);
         if(isDelivery)rate('pod:'+employee.id,20,60);
-        const payload=req.method==='POST'?await body(req,isDelivery?7000000:8192):null;
-        if(isDelivery)await compressUpload(payload,true);
+        const payload=req.method==='POST'?await body(req,isDelivery?MAX_UPLOAD_JSON:8192):null;
+        if(isDelivery){await compressUpload(payload,true);await verifyDocumentScan(payload,true);}
         // Recheck the session after the potentially large upload.
         const actor=auth(req).employee;
         const result=trackingRoutes(db,actor,path,req.method,payload,url);
         if(req.method==='GET'&&path.endsWith('/pod')){
           const extension={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.pod_type];
-          res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="timex-pod-'+path.split('/')[3]+'.'+extension+'"','Content-Length':result.pod_bytes.length,'Cache-Control':'no-store'});
-          return res.end(Buffer.from(result.pod_bytes));
+          return sendAttachment(req,res,result.pod_bytes,'timex-pod-'+path.split('/')[3]+'.'+extension);
         }
         return json(res,200,result);
       }
@@ -228,10 +271,10 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const {employee}=auth(req);if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
         if(req.method==='POST'&&path.endsWith('/whatsapp'))rate('whatsapp:'+employee.id,20,60);
         const upload=req.method==='POST'&&/\/documents(?:\/\d+)?$/.test(path);if(upload)rate('hr-upload:'+employee.id,20,60);
-        const payload=req.method==='POST'?await body(req,upload?7000000:16384):null;
-        if(upload)await compressUpload(payload);
+        const payload=req.method==='POST'?await body(req,upload?MAX_UPLOAD_JSON:16384):null;
+        if(upload){await compressUpload(payload);await verifyDocumentScan(payload);}
         const result=hrRoutes(db,auth(req).employee,path,req.method,payload,url);
-        if(result.attachment){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="timex-hr-'+result.id+'.'+({'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.mime])+'"','Cache-Control':'no-store'});return res.end(Buffer.from(result.attachment));}
+        if(result.attachment)return sendAttachment(req,res,result.attachment,'timex-hr-'+result.id+'.'+({'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.mime]));
         if(req.method==='GET'&&path.endsWith('/pdf')){rate('print:'+employee.id,60,60);const bytes=await renderPdf('salary','a4',result);hrRoutes(db,auth(req).employee,path,req.method,null,url);res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Cache-Control':'no-store','Content-Disposition':'inline; filename="timex-salary-'+result.slip.id+'.pdf"'});return res.end(bytes);}
         if(req.method==='POST'&&result.whatsappQueueId){result.whatsapp=await sendSalaryMessage(result.whatsappQueueId);delete result.whatsappQueueId;}
         return json(res,200,result);
@@ -255,6 +298,24 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       }
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/security(?:\/|$)/.test(path)){
         const {employee}=auth(req);requireOwner(employee);
+        if(path==='/api/security/github-identities'){
+          if(req.method==='GET')return json(res,200,{configured:!!github,employees:db.prepare('SELECT e.id,e.name,e.active,g.github_user_id,g.linked_at FROM employees e LEFT JOIN github_identities g ON g.employee_id=e.id ORDER BY e.name').all()});
+          rate('github-link:'+employee.id,8,900);const data=await body(req);const id=String(data.employeeId||'').trim().toUpperCase();
+          if(data.confirm!==true||typeof data.password!=='string'||data.password.length>512)throw fail(400,'Confirm verified GitHub identity using the current owner password.');
+          db.exec('BEGIN IMMEDIATE');try{
+            const owner=db.prepare("SELECT password_hash FROM employees WHERE id=? AND role='owner' AND active=1").get(employee.id);
+            if(!owner||!verifyPassword(data.password,owner.password_hash))throw fail(403,'Current owner password is incorrect.');
+            const target=db.prepare('SELECT id,active FROM employees WHERE id=?').get(id);if(!target||!target.active)throw fail(404,'Active employee not found.');
+            if(data.unlink===true)db.prepare('DELETE FROM github_identities WHERE employee_id=?').run(id);
+            else{
+              const githubId=validateGithubId(data.githubUserId);
+              if(db.prepare('SELECT 1 FROM github_identities WHERE github_user_id=? AND employee_id<>?').get(githubId,id))throw fail(409,'GitHub identity is already linked to another employee.');
+              db.prepare('INSERT INTO github_identities(employee_id,github_user_id,linked_by,linked_at) VALUES(?,?,?,?) ON CONFLICT(employee_id) DO UPDATE SET github_user_id=excluded.github_user_id,linked_by=excluded.linked_by,linked_at=excluded.linked_at').run(id,githubId,employee.id,new Date().toISOString());
+            }
+            revoke(db,id);securityAudit(db,employee.id,data.unlink===true?'github_identity_unlinked':'github_identity_linked',id);db.exec('COMMIT');
+          }catch(e){db.exec('ROLLBACK');throw e;}
+          return json(res,200,{ok:true});
+        }
         if(postgres&&path.startsWith('/api/security/backups')){
           if(req.method==='GET'&&path==='/api/security/backups')return json(res,200,{managed:true,configured:false,backups:[]});
           throw fail(409,'Use the PostgreSQL export command.');
@@ -290,7 +351,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         return json(res,200,{employee,branches,totals,trend,recent,date,locationScoped:restricted(employee)});
       }
       json(res,404,{error:'Not found'});
-    }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Something went wrong.'});else res.end();if(!e.status)console.error('Request failed:',e.name,authStage||'request');}
+    }catch(e){const status=e.status||500;if(!res.headersSent)json(res,status,{error:e.status?e.message:'Something went wrong.',...(status>=500?{requestId}:{})},status===503?{'Retry-After':'5'}:{});else res.end();if(status>=500)console.error(JSON.stringify({event:'request_failure',requestId,module:moduleName,stage:authStage||'request',status,code:typeof e.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(e.code)?e.code:'UNEXPECTED'}));}
   });
   if(postgres)return server;
   server.on('listening',()=>backups.start());server.on('close',()=>{backups.stop().finally(()=>db.close());});return server;

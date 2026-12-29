@@ -1,3 +1,4 @@
+import {SCHEMA_VERSION} from './schema-version.js';
 import {backup,DatabaseSync} from 'node:sqlite';
 import {randomBytes,createCipheriv,createDecipheriv} from 'node:crypto';
 import {createReadStream,createWriteStream,constants} from 'node:fs';
@@ -14,7 +15,7 @@ const indiaHour=d=>Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkat
 export function dueForBackup(latest,now,hour=2){return indiaHour(now)>=hour&&(!latest||indiaDay(new Date(latest))!==indiaDay(now));}
 function verifySqlite(path){
  const db=new DatabaseSync(path,{readOnly:true});
- try{const version=db.prepare('PRAGMA user_version').get().user_version;if(version<12||version>28||!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='employees'").get()||!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='consignments'").get())fail(422,'Backup is not a supported TimeX database.');
+ try{const version=db.prepare('PRAGMA user_version').get().user_version;if(version<12||version>SCHEMA_VERSION||!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='employees'").get()||!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='consignments'").get())fail(422,'Backup is not a supported TimeX database.');
   const integrity=db.prepare('PRAGMA integrity_check').all();if(integrity.length!==1||integrity[0].integrity_check!=='ok'||db.prepare('PRAGMA foreign_key_check').all().length)fail(422,'Database integrity check failed.');
  }finally{db.close();}
 }

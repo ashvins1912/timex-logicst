@@ -14,12 +14,12 @@ test('selected location permissions isolate bookings, inbound deliveries, prints
  ))throw Error('Location regression requires disposable localhost PostgreSQL');
  const db=pg?postgres():openDb(':memory:'),password='TestStrongPassword123';
  if(pg){
-  assert.equal(db.prepare('SELECT version FROM timex_meta').get().version,28);
+  assert.equal(db.prepare('SELECT version FROM timex_meta').get().version,29);
   // Reject an already-seeded database before writing any fixture data.
   for(const table of ['employees','branches','parties','vehicles','consignments','manifests']){
    assert.equal(Number(db.prepare('SELECT COUNT(*) count FROM '+table).get().count),0,'Expected a fresh migrated database: '+table);
   }
- }else assert.equal(db.prepare('PRAGMA user_version').get().user_version,28);
+ }else assert.equal(db.prepare('PRAGMA user_version').get().user_version,29);
  const seed=`INSERT INTO branches(id,code,name) VALUES(1,'HUB','Hub'),(2,'OTHER','Other'),(3,'THIRD','Third');
  INSERT INTO parties(id,branch_id,code,name,city) VALUES(1,1,'A','Test A','Hub'),(2,1,'B','Test B','Hub'),(3,2,'A','Test C','Other'),(4,2,'B','Test D','Other');
  INSERT INTO vehicles(id,branch_id,registration,vehicle_type,capacity_grams) VALUES(1,2,'TEST VEHICLE','Truck',1000000),(2,1,'TEST VEHICLE 2','Truck',1000000),(3,1,'TEST VEHICLE 3','Truck',1000000);`;

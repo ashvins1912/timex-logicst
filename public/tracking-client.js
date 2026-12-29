@@ -29,7 +29,7 @@ function show(data){const s=data.shipment;active=s;resolve.reset();deliver.reset
  deliver.elements.bookingAmount.value=collect?(s.booking_amount_paise/100).toFixed(2):'';
 
  el('tracking-delivery-record').textContent=s.delivered_at?'Delivered '+s.delivered_nag+' NAG to '+s.receiver+' · '+ist(s.delivered_at)+' · Employee '+s.delivery_actor+(s.delivery_note?' · '+s.delivery_note:'')+(s.delivery_payment_status?' · '+s.delivery_payment_status+' ₹'+(s.actual_received_paise/100).toFixed(2):''):'';
- el('tracking-pod').hidden=!s.pod_type;if(s.pod_type)el('tracking-pod').href='/api/tracking/'+encodeURIComponent(s.bilty_no)+'/pod';else el('tracking-pod').removeAttribute('href');
+ el('tracking-pod').hidden=!s.pod_type;if(s.pod_type){el('tracking-pod').href='/api/tracking/'+encodeURIComponent(s.bilty_no)+'/pod';wirePrivateDownload(el('tracking-pod'));}else el('tracking-pod').removeAttribute('href');
  el('tracking-events').replaceChildren();for(const e of data.events)el('tracking-events').append(tr([ist(e.occurred_at),e.event,e.branch_name,e.actor_id,e.manifest_no?'M-'+String(e.manifest_no).padStart(6,'0'):'—']));
  el('tracking-detail').scrollIntoView({block:'nearest'});
 }

@@ -570,7 +570,7 @@ function TrackingPage() {
                 />
               </label>
               <label>
-                POD file (PDF/JPEG/PNG, max 5 MB). Images are saved as compressed JPEGs.
+                POD file (PDF/JPEG/PNG, max 3 MB after image compression). Images are saved as compressed JPEGs.
                 <input
                   type="file"
                   name="pod"
@@ -715,6 +715,7 @@ function AccountingPage() {
                   Courier Rate Master (Owner)
                 </option>
                 <option value="profile">GST profile (Owner)</option>
+                <option value="controls">Period close &amp; bank reconciliation</option>
               </select>
             </label>
           </div>
@@ -1017,6 +1018,31 @@ function AccountingPage() {
               <tbody id="acct-courier-rates"></tbody>
             </table>
           </div>
+        </section>
+        <section className="panel recent" id="acct-controls" hidden>
+          <h2>Accounting controls</h2>
+          <p id="acct-period-status" className="notice" role="status"></p>
+          <form id="acct-period-form" className="form-grid">
+            <label>Close through<input type="date" name="closedThrough" required /></label>
+            <label>Reason<input name="reason" maxLength="250" required /></label>
+            <label><input type="checkbox" name="confirm" required /> Permanently prevent new postings through this date</label>
+            <button type="submit" className="primary">Close accounting period</button>
+          </form>
+          <h2>Manual bank reconciliation</h2>
+          <form id="acct-bank-filter" className="form-grid">
+            <label>From<input type="date" name="from" required /></label><label>To<input type="date" name="to" required /></label>
+            <button type="submit" className="secondary">Load bank entries</button>
+          </form>
+          <div className="table-wrap"><table><thead><tr><th>Date</th><th>Voucher / entry</th><th>Bank ledger</th><th>Inflow</th><th>Outflow</th><th>Match</th></tr></thead><tbody id="acct-bank-rows"></tbody></table></div>
+          <form id="acct-bank-match" className="form-grid">
+            <label>Entry ID<input name="entryId" type="number" min="1" required /></label>
+            <label>Statement date<input name="statementDate" type="date" required /></label>
+            <label>Statement reference<input name="statementRef" maxLength="120" required /></label>
+            <label>Amount (INR)<input name="amount" type="number" min="0.01" step="0.01" required /></label>
+            <label>Direction<select name="direction"><option value="inflow">Inflow</option><option value="outflow">Outflow</option></select></label>
+            <label><input name="confirm" type="checkbox" required /> I verified the bank statement entry</label>
+            <button type="submit" className="primary">Record match</button>
+          </form>
         </section>
         <section className="panel recent" id="acct-invoice" hidden>
           <h2>Create freight invoice</h2>
@@ -1857,7 +1883,7 @@ function SecurityPage() {
             <select id="security-tab">
               <option value="backups">Encrypted backups</option>
               <option value="sessions">Active sessions</option>
-              <option value="messaging">Messaging setup</option>
+              <option value="messaging">Messaging setup</option><option value="identities">GitHub identities</option>
               <option value="audit">Activity &amp; audit logs</option>
             </select>
           </label>

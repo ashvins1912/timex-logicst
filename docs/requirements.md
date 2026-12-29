@@ -50,7 +50,7 @@ Technology decision for this first milestone: Node.js 24 and SQLite for simple l
 ## Step 4.5 implementation decisions
 - Internal bilty/barcode tracking with branch-scoped access, movement history and paginated pending/delivered/exception reports. No live GPS; later customer tracking uses a separate private-code endpoint (see README).
 - Record actual received NAG (including zero), damaged NAG and discrepancy reason. Owner or destination Admin may resolve with final confirmed counts and a required note; original receipt remains intact. Closed zero-count exception is never a delivery.
-- One final delivery for actual confirmed received quantity with mandatory PDF/JPEG/PNG POD (5 MiB maximum), receiver, date/time and employee audit. POD is stored in the database with a SHA-256 hash and served as private attachment; malware scanning and retention still need production design. No split delivery, transfers, returns or financial adjustment.
+- One final delivery for actual confirmed received quantity with mandatory PDF/JPEG/PNG POD (3 MB maximum after image compression), receiver, date/time and employee audit. POD is stored in the database with a SHA-256 hash and served as private attachment; malware scanning and retention still need production design. No split delivery, transfers, returns or financial adjustment.
 - Schema v5 backfills existing full-count receipts. Test fixtures only; hardware and live browser acceptance remain pending.
 
 ## Step 4.6 implementation decisions

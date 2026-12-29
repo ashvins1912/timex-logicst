@@ -1,0 +1,38 @@
+name: Encrypted PostgreSQL recovery
+on:
+  schedule:
+    - cron: '30 20 * * *' # 02:00 IST the following day
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: timex-independent-backup
+  cancel-in-progress: false
+jobs:
+  backup:
+    # An operator must explicitly enable the independent private storage first.
+    # Never put actual database URLs/keys in repository variables.
+    if: vars.TIMEX_BACKUP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: production-backup
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Encrypted export, private upload, download and isolated verification
+        env:
+          DATABASE_URL: ${{ secrets.TIMEX_BACKUP_DATABASE_URL }}
+          TIMEX_BACKUP_KEY: ${{ secrets.TIMEX_BACKUP_KEY }}
+          TIMEX_BACKUP_STORE_URL: ${{ secrets.TIMEX_BACKUP_STORE_URL }}
+          TIMEX_BACKUP_STORE_TOKEN: ${{ secrets.TIMEX_BACKUP_STORE_TOKEN }}
+          TIMEX_REQUIRE_OFFSITE: 'yes'
+        run: |
+          set -eu
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          npm run db:backup -- "$work"

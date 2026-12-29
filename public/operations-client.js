@@ -15,10 +15,21 @@ async function storeAction(mode,fn){const db=await openStore();return new Promis
 const getDrafts=id=>storeAction('readonly',s=>s.index('employeeId').getAll(id));
 const putDraft=d=>storeAction('readwrite',s=>s.put(d));
 const deleteDraft=id=>storeAction('readwrite',s=>s.delete(id));
+function queueNew(draft){return openStore().then(db=>new Promise((resolve,reject)=>{
+ const tx=db.transaction('drafts','readwrite'),store=tx.objectStore('drafts'),count=store.index('employeeId').count(draft.employeeId);let full=false;
+ count.onsuccess=()=>{if(count.result>=100){full=true;tx.abort();}else store.add(draft);};
+ tx.oncomplete=()=>{db.close();resolve();};tx.onerror=tx.onabort=()=>{db.close();reject(Error(full?'Offline queue limit reached (100). Reconnect and sync before booking more.':'Could not save booking to local queue.'));};
+}));}
+async function discardDraft(draft){
+ if(syncing||!currentView()||profile.id!==draft.employeeId)return;
+ if(!confirm('Discard only this local draft? Confirm you have checked that the shipment was not saved on the server. This cannot undo a server booking.'))return;
+ try{const pending=await getDrafts(profile.id);if(syncing||!currentView()||profile.id!==draft.employeeId||!pending.some(d=>d.clientId===draft.clientId&&d.error))return;await deleteDraft(draft.clientId);await refreshQueue();notice('Local draft discarded. Server records are unchanged.');}catch(e){notice(e.message,true);}
+}
+
 async function refreshQueue(){
  if(!profile||page!=='Bilty booking'||!currentView())return;const id=profile.id,ticket=version;
  try{const pending=await getDrafts(id);if(!currentView(ticket)||profile.id!==id)return;queueView=pending;get('queue-body').replaceChildren();
- for(const draft of pending){const tr=document.createElement('tr');const accessibleBranch=profile.role==='owner'||profile.branch_id===draft.payload.branchId;for(const val of ['TMP-'+draft.clientId,accessibleBranch?draft.payload.destination:'—',accessibleBranch?String(draft.payload.nag):'—',accessibleBranch?(draft.error||'Pending sync'):'Assigned branch changed; contact the owner'])tr.append(text('td',val));const action=text('td','');if(accessibleBranch&&profile.role==='owner'&&draft.payload.paymentMode==='CREDIT'&&/credit rate/i.test(draft.error||''))action.append(button('Review rate',()=>reviewQueuedRate(draft)));if(accessibleBranch&&draft.payload.paymentMode==='PAID'&&!draft.payload.paymentStatus&&draft.error==='Select CASH or UPI for PAID booking.')for(const mode of ['CASH','UPI'])action.append(button('Record '+mode,()=>reviewQueuedPayment(draft,mode)));tr.append(action);get('queue-body').append(tr);}
+ for(const draft of pending){const tr=document.createElement('tr');const accessibleBranch=profile.role==='owner'||profile.branch_id===draft.payload.branchId;for(const val of ['TMP-'+draft.clientId,accessibleBranch?draft.payload.destination:'—',accessibleBranch?String(draft.payload.nag):'—',accessibleBranch?((draft.error||'Pending sync')+(Date.now()-Date.parse(draft.payload.capturedAt)>7*86400000?' · Older than 7 days; resolve promptly':'')):'Assigned branch changed; contact the owner'])tr.append(text('td',val));const action=text('td','');if(accessibleBranch&&profile.role==='owner'&&draft.payload.paymentMode==='CREDIT'&&/credit rate/i.test(draft.error||''))action.append(button('Review rate',()=>reviewQueuedRate(draft)));if(accessibleBranch&&draft.payload.paymentMode==='PAID'&&!draft.payload.paymentStatus&&draft.error==='Select CASH or UPI for PAID booking.')for(const mode of ['CASH','UPI'])action.append(button('Record '+mode,()=>reviewQueuedPayment(draft,mode)));if(accessibleBranch&&draft.error)action.append(button('Discard local draft',()=>discardDraft(draft)));tr.append(action);get('queue-body').append(tr);}
  get('queue-empty').hidden=pending.length>0;get('ops-sync').disabled=syncing;
  }catch(e){notice(e.message,true);}
 }
@@ -276,7 +287,7 @@ get('ops-form').onsubmit=async e=>{
    if(state.row){d.expectedRevision=state.row.revision;await apiCall('bookings/'+state.row.id+'/edits',d);if(currentView(state.ticket))notice('Edit request submitted for Owner Approval.');}
    else{
     d.clientId=crypto.randomUUID();d.capturedAt=new Date().toISOString();
-    await putDraft({clientId:d.clientId,employeeId:state.owner,payload:d,error:''});
+    await queueNew({clientId:d.clientId,employeeId:state.owner,payload:d,error:''});
     if(currentView(state.ticket)){notice('Saved to device · TMP-'+d.clientId+'. '+(navigator.onLine?'Syncing now…':'Final bilty number will be assigned when online.'));await refreshQueue();}
     sync(false);
    }

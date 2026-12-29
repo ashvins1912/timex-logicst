@@ -25,6 +25,7 @@ function useSubmit(task) {
 export function Login({ toggle, enter }) {
   const [challenge, setChallenge] = useState("");
   const [otpRequired, setOtpRequired] = useState(true);
+  const [githubEnabled,setGithubEnabled] = useState(false);
   useEffect(() => {
     let active = true;
     api("auth/config").then((config) => {
@@ -45,6 +46,19 @@ export function Login({ toggle, enter }) {
       await enter();
     }
   });
+  useEffect(() => {
+    let active=true;
+    if(new URLSearchParams(location.search).get("github")==="failed"){
+      setError("GitHub sign-in could not be completed. Verify your account mapping or sign in with your password.");
+      history.replaceState(null,"",location.pathname);
+    }
+    api("auth/github/status").then(r=>{
+      if(!active)return;
+      setGithubEnabled(r.enabled===true);
+      if(r.challenge){setOtpRequired(true);setChallenge(r.challenge);}
+    }).catch(()=>{});
+    return ()=>{active=false;};
+  }, []);
   return (
     <div id="login" className="login">
       <section className="brand-panel">
@@ -130,6 +144,7 @@ export function Login({ toggle, enter }) {
               {otpRequired ? "Continue to verification" : "Sign in"} <span>→</span>
             </button>
           </form>
+          {githubEnabled&&!challenge&&<p><a className="secondary" href="/api/auth/github/start">Sign in with GitHub</a></p>}
           <form id="otp-form" hidden={!challenge} onSubmit={submit}>
             <label>
               Verification code

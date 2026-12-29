@@ -33,6 +33,19 @@ async function load(){
   table(['Service','Configuration'],[['SMS / Email OTP',r.otp],['WhatsApp Business salary PDFs',r.whatsapp]]);
   content.append(node('p','Configured means connection settings exist, not that delivery is verified. Provider credentials remain on the server. Ask the administrator to complete the official provider onboarding and live tests.','muted'));
  }
+ if(area==='identities'){
+  const r=await api('security/github-identities');if(!alive(g))return;message();heading('GitHub identity approval');
+  content.append(node('p',r.configured?'GitHub sign-in is configured. Only explicitly linked active employees may use it.':'GitHub sign-in is disabled. You may prepare verified identity mappings before activation.','muted'));
+  table(['Employee','GitHub numeric ID','Linked at'],r.employees.map(e=>[e.id+' · '+e.name,e.github_user_id,time(e.linked_at)]));
+  const form=node('form'),grid=node('div',undefined,'form-grid');
+  const select=node('select'), employeeLabel=node('label','Employee');select.name='employeeId';for(const e of r.employees.filter(e=>e.active))select.append(new Option(e.id+' · '+e.name,e.id));employeeLabel.append(select);grid.append(employeeLabel);
+  const addField=(name,label,type)=>{const l=node('label',label),i=node('input');i.name=name;i.type=type;l.append(i);grid.append(l);return i;};
+  const id=addField('githubUserId','Verified numeric GitHub user ID','text');id.inputMode='numeric';id.maxLength=20;
+  const pwd=addField('password','Current owner password','password');pwd.required=true;pwd.autocomplete='current-password';
+  const unlink=addField('unlink','Remove existing identity','checkbox'),confirmed=addField('confirm','I verified this identity and approve this change','checkbox');confirmed.required=true;
+  form.append(grid);const submit=node('button','Save identity','primary');submit.type='submit';form.append(submit);content.append(form);
+  form.onsubmit=async e=>{e.preventDefault();if(!alive(g)||!confirmed.checked)return;const payload={employeeId:select.value,githubUserId:id.value.trim(),password:pwd.value,unlink:unlink.checked,confirm:true};pwd.value='';submit.disabled=true;try{await api('security/github-identities',payload);if(alive(g)){if(payload.employeeId===profile.id){location.reload();return;}await load();message('Identity saved. Previous employee sessions revoked.');}}catch(err){if(alive(g))message(err.message,true);}finally{submit.disabled=false;}};
+ }
  if(area==='audit'){
   const q=filters?new URLSearchParams(filters).toString():'';
   const r=await api('security/audit?'+q);if(!alive(g))return;message();heading('Activity and audit history');

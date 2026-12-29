@@ -22,11 +22,33 @@ function setup(){rf.elements.ledger.replaceChildren(...(context?.ledgers||[]).ma
  el('acct-tax-info').textContent=p?'Owner-approved '+p.tax_mode+' · Rate '+(p.rate_bps/100).toFixed(2)+'% · Supplier GSTIN '+p.gstin:'GST profile not configured. Owner must set it before billing.';
 }
 branch.onchange=()=>load();view.onchange=()=>switchView();
-async function switchView(){for(const id of ['report','voucher','ledger','invoice','profile','courier-rate'])el('acct-'+id).hidden=view.value!==id;el('acct-detail').hidden=true;if(!branch.value){msg('Select a branch.');return;}if(view.value==='report')await reports();if(view.value==='invoice')await loadInvoiceRows();if(view.value==='courier-rate')await loadCourierRates();}
+async function switchView(){for(const id of ['report','voucher','ledger','invoice','profile','courier-rate','controls'])el('acct-'+id).hidden=view.value!==id;el('acct-detail').hidden=true;if(!branch.value){msg('Select a branch.');return;}if(view.value==='report')await reports();if(view.value==='invoice')await loadInvoiceRows();if(view.value==='courier-rate')await loadCourierRates();if(view.value==='controls')await loadControls();}
 async function loadInvoiceRows(){const v=version,t=ticket,q=++quoteTicket;selected.clear();invoiceKey=null;unbilled=[];renderBilties();const f=inf.elements,isc=f.billingType.value==='courier';if(isc&&(!f.partyId.value||!f.from.value||!f.to.value))return;
  try{const r=await api(isc?'accounts/courier-unbilled?'+new URLSearchParams({branch:branch.value,party:f.partyId.value,from:f.from.value,to:f.to.value}):'accounts/unbilled?branch='+branch.value);if(valid(v)&&t===ticket&&q===quoteTicket){unbilled=r.rows;renderBilties();}}catch(e){error(e,v);}}
 async function loadCourierRates(){const v=version,t=ticket;try{const r=await api('accounts/courier-rates?branch='+branch.value);if(!valid(v)||t!==ticket)return;courierRates=r.rows;const rows=el('acct-courier-rates');rows.replaceChildren();for(const x of courierRates)rows.append(row([context.parties.find(p=>p.id===x.party_id)?.name,x.location,money(x.rate_paise),money(x.minimum_paise),x.active?'Active':'Inactive',button('Edit',()=>{const f=cf.elements;f.partyId.value=x.party_id;f.location.value=x.location;f.rate.value=(x.rate_paise/100).toFixed(2);f.minimum.value=(x.minimum_paise/100).toFixed(2);f.active.checked=!!x.active;})]));}catch(e){error(e,v);}}
 cf.onsubmit=e=>{e.preventDefault();const f=cf.elements,old=courierRates.find(x=>x.party_id===Number(f.partyId.value)&&x.location_key===f.location.value.trim().toUpperCase());const data={branchId:Number(branch.value),partyId:Number(f.partyId.value),location:f.location.value,rate:f.rate.value,minimum:f.minimum.value,active:f.active.checked,expectedRevision:old?.revision??0};save(cf,async()=>{await api('accounts/courier-rates',data);msg('Courier rate saved.');await loadCourierRates();});};
+
+const periodForm=el('acct-period-form'),bankFilter=el('acct-bank-filter'),bankMatch=el('acct-bank-match');
+async function loadControls(){
+ const v=version,t=ticket,id=branch.value;if(!id||profile.role!=='owner')return;
+ try{
+  const result=await api('accounts/period-lock?branch='+id);if(!valid(v)||t!==ticket||branch.value!==id)return;
+  el('acct-period-status').textContent=result.lock?'Closed through '+result.lock.closed_through+' — '+result.lock.reason:'No closed accounting period.';
+  if(!bankFilter.elements.from.value){bankFilter.elements.from.value=date().slice(0,7)+'-01';bankFilter.elements.to.value=date();}
+  bankMatch.elements.statementDate.value=date();
+  await loadBankEntries();
+ }catch(e){error(e,v);}
+}
+async function loadBankEntries(){
+ const v=version,t=ticket,id=branch.value,q=new URLSearchParams({branch:id,from:bankFilter.elements.from.value,to:bankFilter.elements.to.value});
+ try{
+  const result=await api('accounts/bank-reconciliation?'+q);if(!valid(v)||t!==ticket||branch.value!==id||view.value!=='controls')return;
+  el('acct-bank-rows').replaceChildren(...result.rows.map(r=>row([r.voucher_date,'V-'+r.voucher_id+' / '+r.entry_id,r.code+' · '+r.name,money(r.debit),money(r.credit),r.matched_at?'Matched: '+r.statement_ref:button('Match',()=>{bankMatch.elements.entryId.value=r.entry_id;bankMatch.elements.amount.value=(Math.abs(r.debit-r.credit)/100).toFixed(2);bankMatch.elements.direction.value=r.debit>r.credit?'inflow':'outflow';bankMatch.elements.statementRef.focus();})])));
+ }catch(e){error(e,v);}
+}
+periodForm.onsubmit=e=>{e.preventDefault();if(!confirm('Close all accounting dates through the selected date? This cannot be reopened in the application.'))return;const data={...Object.fromEntries(new FormData(periodForm)),branchId:Number(branch.value),confirm:periodForm.elements.confirm.checked};save(periodForm,async()=>{await api('accounts/period-lock',data);periodForm.reset();await loadControls();msg('Accounting period closed.');});};
+bankFilter.onsubmit=e=>{e.preventDefault();loadBankEntries();};
+bankMatch.onsubmit=e=>{e.preventDefault();const data={...Object.fromEntries(new FormData(bankMatch)),branchId:Number(branch.value),entryId:Number(bankMatch.elements.entryId.value),confirm:bankMatch.elements.confirm.checked};save(bankMatch,async()=>{await api('accounts/bank-reconciliation',data);bankMatch.reset();bankMatch.elements.statementDate.value=date();await loadBankEntries();msg('Bank entry reconciled.');});};
 
 function row(values){const t=make('tr');for(const x of values){const td=make('td');if(x instanceof Node)td.append(x);else td.textContent=x??'—';t.append(td);}return t;}
 function button(label,fn){const b=make('button',label,'secondary small-button');b.type='button';b.onclick=fn;return b;}

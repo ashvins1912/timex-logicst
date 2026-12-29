@@ -558,6 +558,30 @@ export function openDb(path = process.env.TIMEX_DB || 'data/timex.sqlite') {
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   }
+  if(db.prepare('PRAGMA user_version').get().user_version<29){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      if(db.prepare('PRAGMA user_version').get().user_version<29)db.exec(`CREATE TABLE IF NOT EXISTS account_period_locks(
+        branch_id INTEGER PRIMARY KEY REFERENCES branches(id),
+        closed_through TEXT NOT NULL,changed_by TEXT NOT NULL REFERENCES employees(id),
+        changed_at TEXT NOT NULL,reason TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS account_bank_reconciliations(
+          entry_id INTEGER PRIMARY KEY REFERENCES account_entries(id),
+          statement_date TEXT NOT NULL,statement_ref TEXT NOT NULL,
+          amount_paise INTEGER NOT NULL CHECK(amount_paise<>0),
+          matched_by TEXT NOT NULL REFERENCES employees(id),matched_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS github_identities(
+          employee_id TEXT PRIMARY KEY REFERENCES employees(id),
+          github_user_id TEXT UNIQUE NOT NULL,
+          linked_by TEXT NOT NULL REFERENCES employees(id),linked_at TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS prevent_closed_period_post BEFORE INSERT ON account_vouchers
+        WHEN EXISTS(SELECT 1 FROM account_period_locks WHERE branch_id=NEW.branch_id AND NEW.voucher_date<=closed_through)
+        BEGIN SELECT RAISE(ABORT,'Accounting period closed'); END;
+        PRAGMA user_version=29;`);
+      if(db.prepare('PRAGMA foreign_key_check').all().length)throw Error('Invalid references');
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');db.close();throw error;}
+  }
   return db;
 }
 export function hashPassword(password) {

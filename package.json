@@ -22,9 +22,11 @@
     "db:migrate": "node cloud/migrate.js",
     "db:owner": "node create-owner.js --postgres",
     "db:export": "node cloud/export.js",
+    "db:backup": "node cloud/pg-backup.mjs",
     "db:usage": "node cloud/usage.js",
     "test:postgres": "node cloud/pg-smoke.mjs",
-    "test:postgres:location": "node cloud/pg-location-smoke.mjs"
+    "test:postgres:location": "node cloud/pg-location-smoke.mjs",
+    "test:postgres:matrix": "node cloud/pg-matrix.mjs"
   },
   "dependencies": {
     "pg": "^8.23.1",

@@ -1,3 +1,4 @@
+import {SCHEMA_VERSION} from './schema-version.js';
 import {DatabaseSync} from 'node:sqlite';
 import {lstat} from 'node:fs/promises';
 import {dirname,isAbsolute} from 'node:path';
@@ -32,9 +33,9 @@ export async function releasePreflight({env=process.env,mode='full'}={}){
  let stats=null;
  if(dbPath){let db;try{
   db=new DatabaseSync(path,{readOnly:true});db.exec('PRAGMA query_only=ON');
-  const version=db.prepare('PRAGMA user_version').get().user_version;add('Database at supported schema v28',version===28);
+  const version=db.prepare('PRAGMA user_version').get().user_version;add('Database at supported schema v'+SCHEMA_VERSION,version===SCHEMA_VERSION);
   add('SQLite integrity and foreign keys valid',db.prepare('PRAGMA integrity_check').all().every(r=>r.integrity_check==='ok')&&!db.prepare('PRAGMA foreign_key_check').all().length);
-  if(version===28){
+  if(version===SCHEMA_VERSION){
    const staff=db.prepare('SELECT role,active,branch_id,otp_destination,otp_secondary,must_change_password FROM employees').all(),active=staff.filter(x=>x.active===1),owners=active.filter(x=>x.role==='owner');
    const owner=owners[0];add('Exactly one active owner with valid registered OTP contact',owners.length===1&&validPair(owner.otp_destination,owner.otp_secondary)&&otp?.channels.includes(contactChannel(owner.otp_destination)));
    const branches=db.prepare('SELECT id FROM branches WHERE active=1').all(),branchIds=new Set(branches.map(x=>x.id)),bookings=db.prepare('SELECT count(*) n FROM consignments').get().n;

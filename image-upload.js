@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import {decodeUpload} from "./upload-policy.js";
 import defaults from "./timex.properties.json" with { type: "json" };
 
 const reject = (message, status = 400) =>
@@ -21,11 +22,7 @@ export async function compressUpload(data, pod = false) {
   const type = data[typeKey];
   if (type !== "image/jpeg" && type !== "image/png") return;
   const raw = data[bodyKey];
-  if (typeof raw !== "string" || !raw.length || raw.length > 6990508)
-    throw reject("Invalid image size.");
-  const bytes = Buffer.from(raw, "base64");
-  if (bytes.length > 5 * 1024 * 1024 || bytes.toString("base64") !== raw)
-    throw reject("Invalid image upload.");
+  const bytes = decodeUpload(raw);
   if (running >= 2)
     throw reject("Image processing is busy. Please retry.", 503);
   running++;

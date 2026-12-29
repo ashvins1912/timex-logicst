@@ -1,3 +1,5 @@
+import {SCHEMA_VERSION} from "../schema-version.js";
+import {upgradeSchema} from "./migrations.js";
 import pg from "pg";
 import { openDb } from "../db.js";
 import { sql } from "./sql.js";
@@ -5,12 +7,12 @@ import { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 const path = process.argv[2];
 if (!process.env.DATABASE_URL || (path && !existsSync(path)))
-  throw Error("Set DATABASE_URL and optionally supply a SQLite v28 snapshot.");
+  throw Error("Set DATABASE_URL and optionally supply a SQLite v28/v29 snapshot.");
 const schema = openDb(":memory:");
 const source = path ? new DatabaseSync(path, { readOnly: true }) : schema;
 source.exec("BEGIN");
 if (
-  source.prepare("PRAGMA user_version").get().user_version !== 28 ||
+  ![28,SCHEMA_VERSION].includes(source.prepare("PRAGMA user_version").get().user_version) ||
   source.prepare("PRAGMA foreign_key_check").get() ||
   source.prepare("PRAGMA integrity_check").get().integrity_check !== "ok"
 )
@@ -26,12 +28,12 @@ try {
     (await query("SELECT to_regclass('timex_meta') AS present")).rows[0].present
   ) {
     if (path) throw Error("Import requires a fresh destination");
-    if ((await query("SELECT version FROM timex_meta")).rows[0]?.version !== 28)
-      throw Error("Schema mismatch");
-    console.log("Already initialized");
+    const version=(await query("SELECT version FROM timex_meta")).rows[0]?.version;
+    if(version===SCHEMA_VERSION)console.log("Already initialized");
+    else await upgradeSchema(query,version);
   } else {
     await query(`CREATE TABLE timex_meta(version int primary key,revision bigint not null);
- INSERT INTO timex_meta VALUES(28,0);
+ INSERT INTO timex_meta VALUES(${SCHEMA_VERSION},0);
  CREATE FUNCTION location_key(text) RETURNS text LANGUAGE SQL IMMUTABLE AS $$ SELECT lower(trim(regexp_replace(normalize($1,NFKC),'[[:space:]]+',' ','g'))) $$;
  CREATE FUNCTION timex_changed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE timex_meta SET revision=revision+1; RETURN NULL; END $$`);
     const objects = schema
@@ -84,7 +86,9 @@ try {
       const table = quote(name);
       let count = 0;
       if (!["sessions", "rate_limits", "challenges"].includes(name)) {
-        for (const row of source.prepare("SELECT * FROM " + table).iterate()) {
+        const hasTable=source.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+        if(!hasTable&&!(source.prepare("PRAGMA user_version").get().user_version===28&&["account_period_locks","account_bank_reconciliations","github_identities"].includes(name)))throw Error("Source table missing: "+name);
+        for (const row of (hasTable?source.prepare("SELECT * FROM " + table).iterate():[])) {
           const values = Object.values(row);
           await query(
             "INSERT INTO " +

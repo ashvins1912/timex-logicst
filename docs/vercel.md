@@ -25,7 +25,7 @@ Visit http://127.0.0.1:3000. Local data persists in data/timex.sqlite. Never ena
 
 ## One-time hosted setup
 
-1. Use a clean checkout of step-4-foundation with this PR merged. Use Node 24, run npm ci and create a Vercel project named timex-logistics. Select Other, repository root and Node 24.x. Leave build and output overrides off. Keep Vercel system environment variables enabled. Use the assigned stable HTTPS domain.
+1. Use a clean checkout of main with this PR merged. Use Node 24, run npm ci and create a Vercel project named timex-logistics. Select Other, repository root and Node 24.x. Leave build and output overrides off. Keep Vercel system environment variables enabled. Use the assigned stable HTTPS domain.
 2. Provision one dedicated, empty PostgreSQL database, for example via [Neon](https://vercel.com/marketplace/neon). Prefer a nearby region. Use secure connections. Keep application and database credentials in secret settings. The application needs a schema with appropriate rights. Use a direct connection for administration.
 3. Set the following in the Vercel Production environment. Previews need a separate initialized database, separate credentials and their own exact, stable frontend origin. Avoid exposing secrets to untrusted builds.
 
@@ -38,8 +38,9 @@ Visit http://127.0.0.1:3000. Local data persists in data/timex.sqlite. Never ena
 | TIMEX_PDF_SECRET | Different random value of at least 32 characters for the signed renderer |
 | TIMEX_OTP_WEBHOOK and TIMEX_OTP_WEBHOOK_TOKEN | HTTPS OTP adapter, or use the existing [direct provider settings](messaging.md) |
 | TIMEX_INITIALIZE | Set to 1 only to create an empty schema during a production build. Omit for a pre-initialized database. |
+| TIMEX_MIGRATE_SCHEMA | Set to 1 only for an approved production schema upgrade, preferably after deploying a compatible prior API and verifying a backup; reset to 0 after health verification. |
 
-4. Choose one initialization path. For a **new installation**, use TIMEX_INITIALIZE=1 for the first deployment, then remove it. From a private terminal set DATABASE_URL to that database's direct URL and use the four owner variables above with npm run db:owner once. Remove owner credentials from the shell. For **existing SQLite data**, stop writes, back up the file and import a consistent v28 snapshot with npm run db:migrate -- /private/timex.sqlite before deployment. Existing owners are imported. Do not initialize an empty destination before importing. No owner password belongs in Vercel build settings.
+4. Choose one initialization path. For a **new installation**, use TIMEX_INITIALIZE=1 for the first deployment, then remove it. From a private terminal set DATABASE_URL to that database's direct URL and use the four owner variables above with npm run db:owner once. Remove owner credentials from the shell. For **existing SQLite data**, stop writes, back up the file and import a consistent v28 or v29 snapshot with npm run db:migrate -- /private/timex.sqlite before deployment. Existing owners are imported. Do not initialize an empty destination before importing. No owner password belongs in Vercel build settings.
 5. For CLI deployment, sign into the Vercel CLI and link the checkout to the intended project once. Review the account and project before publishing. Keep exports and private configuration outside the checkout.
 
 ## Single release command
@@ -48,9 +49,9 @@ Visit http://127.0.0.1:3000. Local data persists in data/timex.sqlite. Never ena
 npm run deploy:vercel
 ```
 
-The Vercel build generates the React client and bundles the two runtime functions. The command targets production. For Git automation instead, set Settings → Environments → Production → Branch Tracking to step-4-foundation. A push to that branch replaces the CLI release. Use one trigger to avoid duplicate deployments.
+The Vercel build generates the React client and bundles the two runtime functions. The command targets production. For Git automation instead, set Settings → Environments → Production → Branch Tracking to main. A push to that branch replaces the CLI release. Use one trigger to avoid duplicate deployments.
 
-Check /healthz for a 200, /api/me for a 401 before sign-in, /track for tracking and /server.js for a 404. Check real OTP, a synthetic booking, cross-tab refresh, scoped permissions, logout, PDF output, and a second deployment retaining the booking. The renderer requires the stable domain to accept signed function calls. Test protection settings. Hindi PDF output requires a deployable Devanagari font and RAQM as described in the README. Verify them in the target runtime. Keep individual requests and PDF responses below the [function limits](https://vercel.com/docs/functions/limitations). Follow [release acceptance](final-acceptance.md) before using real data.
+Check /healthz for a 200 and schemaVersion 29 on PostgreSQL, /api/me for a 401 before sign-in, /track for tracking and /server.js for a 404. Check real OTP, a synthetic booking, cross-tab refresh, scoped permissions, logout, PDF output, and a second deployment retaining the booking. The renderer requires the stable domain to accept signed function calls. Test protection settings. Hindi PDF output requires a deployable Devanagari font and RAQM as described in the README. Verify them in the target runtime. Keep individual requests and PDF responses below the [function limits](https://vercel.com/docs/functions/limitations). Follow [release acceptance](final-acceptance.md) before using real data.
 
 ## Property overrides
 
@@ -78,13 +79,13 @@ npm run db:export -- /private/timex-2026-12-29.sqlite
 npm run db:migrate -- /private/timex-2026-12-29.sqlite
 ```
 
-Export takes a consistent read-only snapshot, checks the schema, foreign keys and integrity and refuses to replace an existing file. Import recreates constraints, indexes, triggers and sequences in one transaction. For a complete PostgreSQL-native archive use [pg_dump and pg_restore](https://neon.com/docs/import/migrate-from-postgres) over direct connections. Retain independent encrypted copies and rehearse recovery. Hosted SQLite backup buttons are disabled. This setup does not schedule independent offsite exports.
+Export takes a consistent read-only snapshot, checks the schema, foreign keys and integrity and refuses to replace an existing file. Import recreates constraints, indexes, triggers and sequences in one transaction. For a complete PostgreSQL-native archive use [pg_dump and pg_restore](https://neon.com/docs/import/migrate-from-postgres) over direct connections. Retain independent encrypted copies and rehearse recovery. Hosted SQLite backup buttons are disabled. The optional GitHub Actions backup workflow schedules independent encrypted recovery exports only after a private storage destination and secret settings are configured and the operator enables it.
 
 Before moving, pause writes, sync offline devices, export again, restore to a fresh target and compare table counts, balances, attachments and invoice totals. Switch both database URLs and redeploy. Keep the original read-only until reconciliation. A Vercel rollback does not reverse database writes.
 
 ## Engineering verification
 
-Run npm test for local regressions. For a dedicated, empty localhost PostgreSQL database run npm run db:migrate and then TIMEX_DISPOSABLE_DB=yes npm run test:postgres. The latter creates synthetic owner, branch and paid booking records. Never run it on a shared database. The Node compatibility adapter uses synchronous waits on a worker-owned PostgreSQL pool, and serializes business write transactions with a transaction-scoped advisory lock. Measure throughput and connection limits under representative load before rollout.
+Run npm test for local regressions. For a dedicated, empty localhost PostgreSQL database run npm run db:migrate and then TIMEX_DISPOSABLE_DB=yes npm run test:postgres. The latter creates synthetic owner, branch and paid booking records. Never run it on a shared database. The Node compatibility adapter uses synchronous waits on a worker-owned PostgreSQL pool, and serializes business write transactions with a transaction-scoped advisory lock. The disposable PostgreSQL matrix includes a two-process simultaneous booking test, deliberate lock contention, migration and recovery. It is a regression check, not a production-scale capacity guarantee. Measure throughput and connection limits under representative load before rollout.
 
 ## Compressed attachments
 
@@ -96,7 +97,7 @@ New proof-of-delivery and HR image uploads are converted to lossy JPEG before sa
 | jpegMaxEdge | TIMEX_JPEG_MAX_EDGE | 1600 px | 640–2400 |
 | jpegTargetKB | TIMEX_JPEG_TARGET_KB | 100 KiB | 20–512 |
 
-The target is approximate. The encoder reduces dimensions until the target is met or the long side reaches 960 px, unless the input or configured limit is smaller. Images over 3 MB are resized in the browser first to reduce request size. The server limits input to 5 MiB and 40 megapixels. The original image is not retained. Keep original evidence separately where needed and verify fine print and signatures before operational use.
+The target is approximate. The encoder reduces dimensions until the target is met or the long side reaches 960 px, unless the input or configured limit is smaller. Images over 3 MB are resized in the browser first to reduce request size. The browser accepts images up to 5 MiB and reduces large images before upload; all server input is capped at 3 MB and 40 megapixels. Existing larger attachments are downloaded in authenticated bounded ranges. The original image is not retained. Keep original evidence separately where needed and verify fine print and signatures before operational use.
 
 ## First build without environment variables
 

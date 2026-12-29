@@ -1,5 +1,6 @@
 import {shipmentPredicate,mayDeliverLocation} from './location-scope.js';
 import {createHash} from 'node:crypto';
+import {decodeUpload} from './upload-policy.js';
 import {recordCollectionInTx} from './staff-cash.js';
 import {requireBilty,validateBiltyIdentifier} from './bilty-identifier.js';
 const err=(status,message)=>Object.assign(new Error(message),{status});
@@ -43,9 +44,8 @@ function destination(db,a,r){if(a.role!=='owner'&&(a.branch_id!==r.destination_b
 function audit(db,a,r,event){db.prepare('INSERT INTO manifest_events(manifest_id,item_id,actor_id,branch_id,event,occurred_at) VALUES(?,?,?,?,?,?)').run(r.manifest_id,r.item_id,a.id,r.destination_branch_id,event,now());}
 function pod(data){
  const type=data.podType,raw=data.podBase64;
- if(!['application/pdf','image/png','image/jpeg'].includes(type)||typeof raw!=='string'||raw.length>6990512||! /^[A-Za-z0-9+/]+={0,2}$/.test(raw))throw err(400,'Upload a PDF, PNG or JPEG POD, maximum 5 MB.');
- const bytes=Buffer.from(raw,'base64');
- if(bytes.length>5*1024*1024||bytes.toString('base64')!==raw)throw err(400,'Invalid POD file.');
+ if(!['application/pdf','image/png','image/jpeg'].includes(type))throw err(400,'Upload a PDF, PNG or JPEG POD, maximum 3 MB.');
+ const bytes=decodeUpload(raw);
  const valid=type==='application/pdf'?bytes.subarray(0,5).toString()==='%PDF-':type==='image/png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
  if(!valid)throw err(400,'POD content does not match its file type.');
  return {type,bytes,hash:createHash('sha256').update(bytes).digest('hex')};

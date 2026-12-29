@@ -1,4 +1,5 @@
 import {requireBilty} from './bilty-identifier.js';
+import {securityAudit} from './security.js';
 import {createHash} from 'node:crypto';
 const error=(status,message)=>Object.assign(new Error(message),{status});
 const deny=()=>{throw error(403,'Accounting permission denied.');};
@@ -34,6 +35,7 @@ function replay(db,a,branch,requestId,requestHash){
  return {...posted(db,old.id),replayed:true};
 }
 function post(db,a,branch,kind,day,narration,entries,requestId,requestHash,reversal=null){
+ if(db.prepare('SELECT 1 FROM account_period_locks WHERE branch_id=? AND closed_through>=?').get(branch,day))throw error(409,'Accounting period closed. Post an approved correction in an open period.');
  if(entries.length<2||entries.length>40)throw error(400,'Enter 2–40 voucher lines.');
  const dr=entries.reduce((s,e)=>s+BigInt(e.debit),0n),cr=entries.reduce((s,e)=>s+BigInt(e.credit),0n);
  if(dr!==cr||dr<=0n||dr>1000000000000n)throw error(400,'Debit and credit must balance.');
@@ -217,6 +219,54 @@ function report(db,a,branch,from,to,type,ledgerId){
  if(type==='vouchers')return {rows:db.prepare('SELECT v.*,COALESCE(SUM(e.debit),0) total FROM account_vouchers v JOIN account_entries e ON e.voucher_id=v.id WHERE v.branch_id=? AND v.voucher_date BETWEEN ? AND ? GROUP BY v.id ORDER BY v.id DESC').all(branch,f,t)};
  throw error(400,'Select report.');
 }
+function accountingControls(db,a,path,method,data,url){
+ if(a.role!=='owner')deny();
+ const branch=method==='GET'?int(Number(url.searchParams.get('branch')),'branch'):int(data.branchId,'branch');
+ branchScope(db,a,branch,method==='POST');
+ if(path==='/api/accounts/period-lock'){
+  if(method==='GET')return {lock:db.prepare('SELECT * FROM account_period_locks WHERE branch_id=?').get(branch)||null};
+  if(method==='POST'){
+   const through=date(data.closedThrough),reason=txt(data.reason,'close reason',250);
+   if(data.confirm!==true)throw error(400,'Confirm that closing the period is permanent.');
+   return tx(db,()=>{
+    const previous=db.prepare('SELECT * FROM account_period_locks WHERE branch_id=?').get(branch);
+    if(previous&&previous.closed_through>=through)throw error(409,'Closing date must move forward.');
+    if(db.prepare(`SELECT v.id FROM account_vouchers v LEFT JOIN account_entries e ON e.voucher_id=v.id
+     WHERE v.branch_id=? AND v.voucher_date<=? GROUP BY v.id HAVING COALESCE(SUM(e.debit),0)<>COALESCE(SUM(e.credit),0) OR COALESCE(SUM(e.debit),0)<=0`).get(branch,through))throw error(409,'Unbalanced or empty vouchers must be reviewed before close.');
+    db.prepare('INSERT INTO account_period_locks(branch_id,closed_through,changed_by,changed_at,reason) VALUES(?,?,?,?,?) ON CONFLICT(branch_id) DO UPDATE SET closed_through=excluded.closed_through,changed_by=excluded.changed_by,changed_at=excluded.changed_at,reason=excluded.reason').run(branch,through,a.id,now(),reason);
+    securityAudit(db,a.id,'account_period_closed',branch+':'+through);
+    return {lock:db.prepare('SELECT * FROM account_period_locks WHERE branch_id=?').get(branch)};
+   });
+  }
+ }
+ if(path==='/api/accounts/bank-reconciliation'){
+  if(method==='GET'){
+   const from=date(url.searchParams.get('from')),to=date(url.searchParams.get('to'));if(from>to)throw error(400,'Invalid date range.');
+   const rows=db.prepare(`SELECT e.id entry_id,v.id voucher_id,v.voucher_date,l.code,l.name,e.debit,e.credit,
+      r.statement_date,r.statement_ref,r.matched_at FROM account_entries e JOIN account_vouchers v ON v.id=e.voucher_id
+      JOIN account_ledgers l ON l.id=e.ledger_id LEFT JOIN account_bank_reconciliations r ON r.entry_id=e.id
+      WHERE v.branch_id=? AND l.subtype='bank' AND v.voucher_date BETWEEN ? AND ? ORDER BY v.voucher_date,e.id LIMIT 501`).all(branch,from,to);
+   if(rows.length>500)throw error(400,'Narrow the reconciliation period to 500 bank entries or fewer.');
+   return {rows};
+  }
+  if(method==='POST'){
+   const entryId=int(data.entryId,'bank entry'),day=date(data.statementDate),reference=txt(data.statementRef,'statement reference',120),amount=decimal(data.amount,'statement amount');
+   if(!amount||!['inflow','outflow'].includes(data.direction)||data.confirm!==true)throw error(400,'Enter and confirm the matching bank statement amount and direction.');
+   const signed=data.direction==='inflow'?amount:-amount;
+   return tx(db,()=>{
+    const entry=db.prepare("SELECT e.*,v.branch_id FROM account_entries e JOIN account_vouchers v ON v.id=e.voucher_id JOIN account_ledgers l ON l.id=e.ledger_id WHERE e.id=? AND v.branch_id=? AND l.subtype='bank'").get(entryId,branch);
+    if(!entry)throw error(404,'Bank entry not found in this branch.');
+    if(entry.debit-entry.credit!==signed)throw error(409,'Statement amount or direction does not match the ledger entry.');
+    const old=db.prepare('SELECT * FROM account_bank_reconciliations WHERE entry_id=?').get(entryId);
+    if(old){if(old.statement_ref===reference&&old.statement_date===day&&old.amount_paise===signed)return {match:old,replayed:true};throw error(409,'Bank entry already reconciled. Retain the original match and use a reviewed correction.');}
+    db.prepare('INSERT INTO account_bank_reconciliations(entry_id,statement_date,statement_ref,amount_paise,matched_by,matched_at) VALUES(?,?,?,?,?,?)').run(entryId,day,reference,signed,a.id,now());
+    securityAudit(db,a.id,'bank_entry_reconciled',entryId);
+    return {match:db.prepare('SELECT * FROM account_bank_reconciliations WHERE entry_id=?').get(entryId),replayed:false};
+   });
+  }
+ }
+ throw error(404,'Not found.');
+}
 export function accountingRoutes(db,a,path,method,data,url){
  if(a.must_change_password||!['owner','accountant'].includes(a.role))deny();
  // Only explicitly enumerated invoice duties are available to the accountant.
@@ -224,6 +274,7 @@ export function accountingRoutes(db,a,path,method,data,url){
   const allowed=method==='GET'&&(['/api/accounts/context','/api/accounts/unbilled','/api/accounts/courier-unbilled'].includes(path)||/^\/api\/accounts\/invoices\/\d+$/.test(path)||(path==='/api/accounts/report'&&url.searchParams.get('type')==='gst'))||method==='POST'&&path==='/api/accounts/invoices';
   if(!allowed)deny();
  }
+ if(['/api/accounts/period-lock','/api/accounts/bank-reconciliation'].includes(path))return accountingControls(db,a,path,method,data,url);
  const branch=Number(url.searchParams.get('branch')||a.branch_id||0);
  if(path==='/api/accounts/context'&&method==='GET'){
   const branches=allBillingBranches(a)?db.prepare('SELECT id,code,name,active FROM branches ORDER BY name').all():db.prepare('SELECT id,code,name,active FROM branches WHERE id=?').all(a.branch_id);

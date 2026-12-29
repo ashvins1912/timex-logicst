@@ -6,6 +6,7 @@ import {
 } from "node:worker_threads";
 import { randomUUID } from "node:crypto";
 import { sql } from "./sql.js";
+import { databaseError } from "./db-errors.js";
 
 // Preserve the synchronous business transaction boundary. The worker owns the
 // pool, including checkout/release. A transaction never changes connections.
@@ -16,27 +17,32 @@ export function postgres() {
     worker = new Worker(new URL("./pool.js", import.meta.url), {
       execArgv: [],
     });
-    worker.on("error", () => {
-      worker = undefined;
-    });
-    worker.unref();
+    const created=worker;
+    const clear=()=>{if(worker===created)worker=undefined;};
+    created.on("error",clear);
+    created.on("exit",clear);
+    created.unref();
   }
   const id = randomUUID();
-  let active = false;
+  let active = false, broken=false;
+  const ownedWorker=worker;
   function query(text, values = []) {
+    // A timed-out or crashed worker may have rolled back an in-flight transaction.
+    // Never let an adapter resume on a different connection after such a failure.
+    if(broken||worker!==ownedWorker)throw databaseError("TIMEX_DB_WORKER");
     const { port1, port2 } = new MessageChannel();
     const ready = new Int32Array(new SharedArrayBuffer(4));
     try {
-      worker.postMessage({ id, text, values, ready, port: port2 }, [port2]);
+      ownedWorker.postMessage({ id, text, values, ready, port: port2 }, [port2]);
       if (Atomics.wait(ready, 0, 0, 20000) === "timed-out") {
-        worker.terminate();
-        worker = undefined;
-        active = false;
-        throw Error("Database timeout");
+        void ownedWorker.terminate();
+        if(worker===ownedWorker)worker=undefined;
+        active=false;broken=true;
+        throw databaseError("TIMEX_DB_TIMEOUT");
       }
-      const result = receiveMessageOnPort(port1).message;
-      if (result.error)
-        throw Object.assign(Error(result.error), { code: result.code });
+      const result = receiveMessageOnPort(port1)?.message;
+      if(!result){broken=true;active=false;void ownedWorker.terminate();if(worker===ownedWorker)worker=undefined;throw databaseError("TIMEX_DB_WORKER");}
+      if (result.error)throw databaseError(result.code,result.error);
       return result;
     } finally {
       port1.close();
@@ -51,8 +57,9 @@ export function postgres() {
       const command = statement === "BEGIN IMMEDIATE" ? "BEGIN" : statement;
       if (!["BEGIN", "ROLLBACK", "COMMIT"].includes(command))
         throw Error("Unexpected transaction command");
-      query(command);
-      active = command === "BEGIN";
+      if(command==="ROLLBACK"&&!active)return;
+      try{query(command);active=command==="BEGIN";}
+      catch(error){if(command==="COMMIT"||command==="ROLLBACK")active=false;throw error;}
     },
     prepare(statement) {
       const text = sql(statement);
@@ -78,7 +85,7 @@ export function postgres() {
       };
     },
     close() {
-      if (active) this.exec("ROLLBACK");
+      if(active&&!broken){try{this.exec("ROLLBACK");}catch{active=false;}}
     },
   };
 }

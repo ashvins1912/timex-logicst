@@ -6,12 +6,15 @@ for (const type of [20, 1700])
     if (!Number.isSafeInteger(n)) throw Error("Unsafe numeric result");
     return n;
   });
+const poolSize=Number(process.env.TIMEX_PG_POOL_MAX??3);
+if(!Number.isInteger(poolSize)||poolSize<1||poolSize>10)throw Error("Invalid TIMEX_PG_POOL_MAX");
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  max: 3,
+  max: poolSize,
   connectionTimeoutMillis: 6000,
   idleTimeoutMillis: 10000,
   statement_timeout: 12000,
+  lock_timeout: 4000,
   idle_in_transaction_session_timeout: 15000,
 });
 pool.on("error", () => console.error("Idle database connection lost"));
@@ -31,9 +34,11 @@ parentPort.on("message", async ({ port, id, text, values, ready }) => {
       );
     if (text === "BEGIN") {
       await client.query("BEGIN");
-      transactions.set(id, client);
+      // Do not retain a failed/aborted transaction or return it to the pool.
       // Preserve sequential allocation of booking numbers and financial postings.
-      await client.query("SELECT pg_advisory_xact_lock(782134)");
+      try {await client.query("SELECT pg_advisory_xact_lock(782134)");}
+      catch(error){try{await client.query("ROLLBACK");}catch{client.release(true);client=null;}throw error;}
+      transactions.set(id, client);
       port.postMessage({});
     } else {
       const table = /^\s*INSERT INTO (\w+)/i.exec(text)?.[1];
@@ -48,6 +53,7 @@ parentPort.on("message", async ({ port, id, text, values, ready }) => {
   } catch (e) {
     if (process.env.TIMEX_SQL_DEBUG === "1" && !process.env.VERCEL)
       console.error(e.message, text);
+    if(client&&["COMMIT","ROLLBACK"].includes(text)){transactions.delete(id);client.release(true);client=null;}
     port.postMessage({
       error:
         e.code === "P0001" && e.message.startsWith("Recorded ")

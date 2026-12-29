@@ -1,3 +1,4 @@
+import {SCHEMA_VERSION} from "../schema-version.js";
 // Export a consistent snapshot to a NEW SQLite file on an administrator's machine.
 import { openSync, closeSync, linkSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -14,12 +15,14 @@ try {
   await remote.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   if (
     (await remote.query("SELECT version FROM timex_meta")).rows[0]?.version !==
-    28
+    SCHEMA_VERSION
   )
     throw Error("Unexpected database version");
   closeSync(openSync(tmp, "wx", 0o600));
   db = openDb(tmp);
   db.exec("PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=OFF; BEGIN");
+  const lockTrigger=db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='prevent_closed_period_post'").get().sql;
+  db.exec("DROP TRIGGER prevent_closed_period_post");
   const names = db
     .prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -75,6 +78,7 @@ try {
       throw Error("Row count mismatch");
     total += count;
   }
+  db.exec(lockTrigger);
   if (
     db.prepare("PRAGMA foreign_key_check").get() ||
     db.prepare("PRAGMA integrity_check").get().integrity_check !== "ok"

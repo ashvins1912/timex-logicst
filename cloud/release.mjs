@@ -19,7 +19,7 @@ if (config.deployment === "vercel" && process.env.VERCEL === "1") {
   // Explicitly opt in. Never migrate a production database from a preview build.
   if (
     env.VERCEL_ENV === "production" &&
-    env.TIMEX_INITIALIZE === "1" &&
+    (env.TIMEX_INITIALIZE === "1" || env.TIMEX_MIGRATE_SCHEMA === "1") &&
     env.DATABASE_URL?.trim()
   ) {
     const run = spawnSync(process.execPath, ["cloud/migrate.js"], {
