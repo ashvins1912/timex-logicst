@@ -1,0 +1,13 @@
+{
+  "name": "@timex/db",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/db.js",
+  "exports": {
+    ".": "./src/db.js",
+    "./schema-version": "./src/schema-version.js",
+    "./preset-once": "./src/seed/preset-once.js",
+    "./postgres": "./src/cloud/postgres.js"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@timex/shared",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./bilty-identifier": "./src/bilty-identifier.js",
+    "./booking-pricing": "./src/booking-pricing.js",
+    "./business-date": "./src/business-date.js",
+    "./courier-numbering": "./src/courier-numbering.js",
+    "./location-scope": "./src/location-scope.js"
+  }
+}

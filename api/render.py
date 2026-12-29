@@ -3,8 +3,14 @@ import hashlib
 import hmac
 import json
 import os
+import sys
 import time
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+_PDF_DIR = Path(__file__).resolve().parent.parent / "packages" / "pdf"
+if _PDF_DIR.is_dir() and str(_PDF_DIR) not in sys.path:
+    sys.path.insert(0, str(_PDF_DIR))
 from print_pdf import render
 
 class handler(BaseHTTPRequestHandler):

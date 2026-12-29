@@ -176,3 +176,10 @@ timex-vercel-output/
 *.dump
 __pycache__/
 *.sqlite-journal
+
+# Private operational spreadsheets and extracted preset payloads (never commit to public Git)
+*.xlsx
+*.xls
+workbook-data.json
+**/seed/*.local.json
+

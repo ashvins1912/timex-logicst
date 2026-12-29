@@ -3,6 +3,53 @@
 [React + PostgreSQL deployment, cost limits and portable exports](docs/vercel.md) · Run `npm run dev:react` for the React workspace after local setup. The original SQLite deployment remains available.
 TimeX Logistics – Multi Branch Transport, Booking, Tracking, Account and HR Management Software.
 
+## Monorepo structure (v1.0.0)
+
+This repository is organized as an **npm workspaces monorepo** with clear separation between the backend API, React UI, database layer, shared domain logic, PDF renderer, deployment config, and tests:
+
+```text
+apps/
+  api/        # Node.js HTTP server, route handlers, services, CLI tools, static assets
+  web/        # React 19 UI (esbuild bundler, local dev server, Workbook Data Hub)
+packages/
+  db/         # SQLite/PostgreSQL schema (v30), migrations, cloud adapters, one-time workbook seeder
+  shared/     # Shared validators and domain helpers (bilty IDs, pricing, dates, location scope)
+  pdf/        # Python PDF generator (print_pdf.py)
+api/          # Thin Vercel serverless shims (index.js, render.py)
+config/       # timex.properties.json and VPS/Nginx/systemd templates
+docs/         # Architecture, operations, billing, HR, and deployment documentation
+tests/        # Automated unit, integration, RBAC, and workbook preset tests
+```
+
+## One-time Excel workbook extraction & preset seeding
+
+Extract all operational sheets from `TimeX_To-Pay_Booking_Test.xlsx` (69 sheets, 6,876 archived rows, normalized `workbook_bookings`, `workbook_routes`, `workbook_vehicle_gps`, `workbook_staff_attendance`, `workbook_billing_rates`, `workbook_cash_deposits`, plus core `branches`, `vehicles`, and `parties`) and preset the database **once only** (atomic & idempotent via `workbook_presets` lock):
+
+```sh
+# Seed SQLite (TIMEX_DB or data/timex.sqlite)
+npm run db:seed -- /path/to/TimeX_To-Pay_Booking_Test.xlsx
+
+# Seed PostgreSQL (requires DATABASE_URL and migrated schema v30)
+npm run db:seed -- /path/to/TimeX_To-Pay_Booking_Test.xlsx --postgres
+
+# Check preset lock status
+npm run db:seed:status
+```
+
+Re-running `npm run db:seed` returns `{ "skipped": true, "reason": "already_preset" }` without duplicating or overwriting any data. You can also set `TIMEX_AUTO_PRESET_FILE` on server boot to apply a workbook preset once automatically. Raw `.xlsx` files, extracted JSON bundles, and SQLite databases are gitignored to prevent leaking customer/operational data.
+
+### Workbook Data API & React Hub
+
+- `GET /api/meta` — App version, schema version (`30`), DB dialect, and preset status.
+- `GET /api/workbook/status` — Preset fingerprint, lock status, and table row counts.
+- `GET /api/workbook/overview` — Booking volume, NAG/weight totals, payment modes, top destinations, daily trend, attendance breakdown, and Owner-only finance totals.
+- `GET /api/workbook/bookings` — Filterable, paginated register across all imported bookings (CREDIT amounts redacted for non-owners).
+- `GET /api/workbook/routes` — Route mappings and latest vehicle GPS snapshots.
+- `GET /api/workbook/attendance` — Filterable, paginated staff attendance records.
+- `GET /api/workbook/rates` & `GET /api/workbook/deposits` — Owner-only billing rates, courier minimums, and cash deposits.
+- `GET /api/workbook/sheets` & `GET /api/workbook/sheets/:name` — Paginated archive explorer across all 69 sheets (owner-only guard on finance sheets).
+- Open **Workbook Data** in the React workspace to explore every dataset with tabs, search, filters, charts, and pagination.
+
 ## Step 4.6: Double-entry accounting and GST freight billing
 Node.js 24, SQLite, responsive HTML/CSS/JavaScript; no external npm dependencies. Employee ID + hashed password + one-time code sign-in, protected dashboard, 8-hour sessions, logout, branch-scoped reporting, light/dark themes, desktop sidebar and mobile bottom navigation. The initial database is empty, not populated with invented company information. Branch and employee management is now available in the authenticated workspace.
 

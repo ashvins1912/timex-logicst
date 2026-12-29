@@ -1,7 +1,7 @@
-import { makeServer } from "../server.js";
-import { postgres } from "../cloud/postgres.js";
-import { publicOrigin, missingSettings } from "../cloud/environment.js";
-import { settings } from "../cloud/settings.js";
+import { makeServer } from "../apps/api/src/server.js";
+import { postgres } from "../packages/db/src/cloud/postgres.js";
+import { publicOrigin, missingSettings } from "../packages/db/src/cloud/environment.js";
+import { settings } from "../packages/db/src/cloud/settings.js";
 export default async function handler(req, res) {
   const url = new URL(req.url, "https://localhost");
   if (["/api", "/api/", "/api/index"].includes(url.pathname)) {

@@ -1,0 +1,12 @@
+{
+  "name": "@timex/api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "seed": "node src/cli/seed-workbook.js",
+    "create-owner": "node src/cli/create-owner.js"
+  }
+}

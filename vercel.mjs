@@ -1,4 +1,4 @@
-import { settings } from "./cloud/settings.js";
+import { settings } from "./packages/db/src/cloud/settings.js";
 const proxy = settings().deployment === "proxy";
 const backend = process.env.TIMEX_API_ORIGIN;
 if (
@@ -37,9 +37,12 @@ export const config = {
         ]),
   ],
   functions: {
-    "api/index.js": { includeFiles: "cloud/**", maxDuration: 60 },
+    "api/index.js": {
+      includeFiles: "{apps/api/**,packages/db/src/**,packages/shared/src/**,config/timex.properties.json}",
+      maxDuration: 60,
+    },
     "api/render.py": {
-      includeFiles: "{print_pdf.py,public/assets/timex-logo.jpg}",
+      includeFiles: "{packages/pdf/print_pdf.py,apps/api/public/assets/timex-logo.jpg}",
       maxDuration: 30,
     },
   },
