@@ -23,7 +23,12 @@ export async function snapshot(remote,tmp,version) {
     actual.rows.length !== names.length ||
     actual.rows.some((r) => !names.some((n) => n.name === r.tablename))
   )
+  {
+    // Only source-controlled names may be logged. Unknown tables are counted.
+    const missing=names.filter(n=>!actual.rows.some(r=>r.tablename===n.name));
+    console.warn('Snapshot schema mismatch', {expected:names.length,actual:actual.rows.length,missing:missing.map(n=>n.name)});
     throw Error("Schema mismatch");
+  }
   let total = 0;
   for (const { name } of names) {
     const table = '"' + name + '"';

@@ -11,28 +11,36 @@ import {snapshot} from './snapshot.js';
 import {upgradeSchema} from './migrations.js';
 import {createEncryptedBackup,restoreEncryptedBackup} from '../../../../apps/api/src/services/backup.js';
 
-async function verifyArchive(client,dir,key,storage) {
+async function verifyArchive(client,dir,key,storage,stage) {
   const plain=join(dir,'snapshot.sqlite');
+  stage('portable snapshot');
   const {tables}=await snapshot(client,plain,32);
+  stage('owner validation');
   const db=new DatabaseSync(plain,{readOnly:true});
   let archive;
   try {
     if(db.prepare("SELECT count(*) n FROM employees WHERE role='owner' AND active=1").get().n!==1)
       throw Error('Expected one active owner');
+    stage("archive encryption");
     archive=await createEncryptedBackup(db,dir,key);
   } finally { db.close(); }
+  stage("archive size");
   if(archive.size>200*1024*1024) throw Error('Use an operator-managed backup for large archives');
   const path='release/v32/'+archive.name;
+  stage("private upload");
   const result=await storage.put(path,createReadStream(join(dir,archive.name)),{
     access:'private',allowOverwrite:false,addRandomSuffix:false,contentType:'application/octet-stream',
     abortSignal:AbortSignal.timeout(60000)
   });
   if(result.pathname!==path) throw Error('Archive path mismatch');
+  stage("private readback");
   const read=await storage.get(path,{access:'private',useCache:false,abortSignal:AbortSignal.timeout(60000)});
+  stage("readback metadata");
   if(read?.statusCode!==200 || read.blob.size!==archive.size) throw Error('Backup readback failed');
   const downloaded=join(dir,'download.timexbak');
   await pipeline(read.stream,createWriteStream(downloaded,{flags:'wx',mode:0o600}));
   const restored=join(dir,'restored.sqlite');
+  stage("archive restore");
   await restoreEncryptedBackup(downloaded,restored,key);
   const check=new DatabaseSync(restored,{readOnly:true});
   try {
@@ -57,7 +65,7 @@ export async function protectedRelease(url,key,storage={put,get}) {
     if(rows.length!==1 || ![32,33].includes(rows[0].version)) throw Error();
     if(rows[0].version===32) {
       phase='backup and restore';
-      await verifyArchive(client,dir,key,storage);
+      await verifyArchive(client,dir,key,storage,step=>{phase='backup and restore / '+step;});
       phase='transactional upgrade';
       await upgradeSchema((...args)=>client.query(...args),32);
     }
@@ -67,6 +75,10 @@ export async function protectedRelease(url,key,storage={put,get}) {
     await client.query('COMMIT');
   } catch(error) {
     await client.query('ROLLBACK').catch(()=>{});
+    const category=error.constructor?.name || '';
+    if (/^Blob[A-Za-z]+Error$/.test(category)) phase+=' / '+category;
+    if (['Schema mismatch','Row count mismatch','Integrity failure','Unexpected database version'].includes(error.message))
+      phase+=' / '+error.message;
     const code=/^[A-Z0-9_]{1,30}$/.test(error.code)?error.code:'FAILED';
     throw Error('Release stopped during '+phase+' ('+code+'). Check schema before retrying.');
   } finally {
