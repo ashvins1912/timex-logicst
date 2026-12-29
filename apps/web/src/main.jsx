@@ -7,6 +7,8 @@ import Dashboard from "./components/Dashboard.jsx";
 const Masters = lazy(() => import("./components/Masters.jsx"));
 const Panels = lazy(() => import("./components/Panels.jsx"));
 const WorkbookHub = lazy(() => import("./components/WorkbookHub.jsx"));
+const FleetGpsHub = lazy(() => import("./components/FleetGpsHub.jsx"));
+const MigrationsHub = lazy(() => import("./components/MigrationsHub.jsx"));
 function preference() {
   try {
     return prefs.rememberPreferences &&
@@ -30,6 +32,8 @@ function Workspace({ employee, toggle, revision, warning }) {
     "Branches",
     "Employee Master",
     "Workbook Data",
+    "Fleet & GPS",
+    "Deploy & Migrations",
     "My password",
   ].includes(page);
   function go(name) {
@@ -130,6 +134,12 @@ function Workspace({ employee, toggle, revision, warning }) {
             )}
             {page === "Workbook Data" && (
               <WorkbookHub {...{ employee, revision }} />
+            )}
+            {page === "Fleet & GPS" && (
+              <FleetGpsHub {...{ employee, revision }} />
+            )}
+            {page === "Deploy & Migrations" && (
+              <MigrationsHub {...{ employee, revision }} />
             )}
             {!employee.must_change_password && (
               <Panels {...{ page, employee, refresh }} />

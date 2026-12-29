@@ -51,7 +51,7 @@ export async function releasePreflight({env=process.env,mode='full'}={}){
   }
  }catch{add('Read-only database inspection completed',false);}finally{db?.close();}}
  else add('Read-only database inspection completed',false);
- return {mode,configurationChecksPassed:checks.every(x=>x.pass),checks,stats,manualGates:requiredManualGates,liveReady:false};
+ return {mode,deployMode:String(env.TIMEX_DEPLOY_MODE||'retain').toLowerCase(),wheelseyeTokenConfigured:Boolean(env.TIMEX_WHEELSEYE_API_TOKEN?.trim()),configurationChecksPassed:checks.every(x=>x.pass),checks,stats,manualGates:requiredManualGates,liveReady:false};
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
  try{const mode=process.argv[2]??'full';const result=await releasePreflight({mode});console.log(JSON.stringify(result,null,2));process.exitCode=result.configurationChecksPassed?0:2;}catch{console.error('Preflight could not complete. Specify pilot or full; inspect configuration privately.');process.exitCode=2;}

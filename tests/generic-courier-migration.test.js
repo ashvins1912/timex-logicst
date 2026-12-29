@@ -23,7 +23,7 @@ test('v20 booking schema upgrades without changing special courier IDs or cash r
   db.exec(`DROP TRIGGER preserve_collected_booking_amount; CREATE TRIGGER preserve_collected_booking_amount BEFORE UPDATE OF amount_paise ON consignments WHEN NEW.amount_paise<>OLD.amount_paise AND EXISTS(SELECT 1 FROM staff_collections s WHERE s.consignment_id=OLD.id AND s.phase='BOOKING') BEGIN SELECT RAISE(ABORT,'Recorded PAID collection prevents changing booking amount'); END;`);
   db.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE; '+ddl+'; INSERT INTO booking_details_v20_fixture SELECT * FROM booking_details; DROP TABLE booking_details; ALTER TABLE booking_details_v20_fixture RENAME TO booking_details; PRAGMA user_version=20; COMMIT; PRAGMA foreign_keys=ON;');
   db.close();db=openDb(file);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version,30);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,31);
   assert.deepEqual(db.prepare('SELECT * FROM booking_details ORDER BY consignment_id').all(),raw);
   assert.deepEqual(db.prepare('SELECT * FROM staff_collections').all(),oldCash);
   assert.equal(db.prepare('SELECT bilty_no FROM consignments WHERE id=?').get(special.id).bilty_no,810300001);

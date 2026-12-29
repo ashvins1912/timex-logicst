@@ -46,4 +46,12 @@
 .wb-sheet-picker select{max-width:420px;padding:9px 12px}
 @media(max-width:1050px){.wb-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.wb-finance-metrics{grid-template-columns:1fr}.wb-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.wb-sheet-picker select{width:100%;max-width:none}.wb-tabs{gap:5px}.wb-tab{padding:7px 10px;font-size:12px}}
+.wb-head-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.wb-check{display:flex!important;flex-direction:row!important;align-items:center;gap:8px!important;cursor:pointer}
+.wb-check input{width:auto!important;margin:0}
+.wb-textarea{width:100%;min-width:0;border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:8px;padding:12px;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical;margin-top:8px}
+.wb-mode-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.wb-sql-label,.wb-confirm-box{display:grid;gap:6px;font-size:13px;font-weight:650;margin-top:14px}
+.wb-confirm-box input{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:8px;padding:10px 12px;max-width:340px}
+@media(max-width:700px){.wb-mode-grid{grid-template-columns:1fr}.wb-head-actions{width:100%}}
 

@@ -31,6 +31,9 @@ import { accountingRoutes } from './routes/accounting.js';
 import {staffCashRoutes} from './routes/staff-cash.js';
 import {vendorRoutes} from './routes/vendor-payments.js';
 import {workbookRoutes} from './routes/workbook.js';
+import {wheelseyeRoutes,wheelseyeWebhookRoute} from './routes/wheelseye.js';
+import {migrationsRoutes} from './routes/migrations.js';
+import {resolveDeployMode} from '../../../packages/db/src/cloud/deploy-mode.js';
 import {getPresetStatus,loadWorkbookBundle,presetWorkbookOnce} from '../../../packages/db/src/seed/preset-once.js';
 const sha = value=>createHash('sha256').update(value).digest('hex');
 const token=()=>randomBytes(32).toString('hex');
@@ -38,7 +41,7 @@ const fail=(status,message)=>Object.assign(new Error(message),{status});
 const json=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(data));};
 const dummyHash=hashPassword(token());
 const cookie=(value,secure,maxAge)=>`timex_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure?'; Secure':''}`;
-export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token(),githubAuthConfig,githubFetch=fetch}={}){
+export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token(),githubAuthConfig,githubFetch=fetch,wheelseyeFetch=fetch}={}){
   const postgres=db.dialect==="postgres";
   const otpRequired=loginOtpRequired();
   const github=githubAuthConfig??githubConfig(publicOrigin);
@@ -355,13 +358,44 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(req.method==='GET'&&path==='/api/meta'){
         const {employee}=auth(req);
         const preset=getPresetStatus(db);
-        return json(res,200,{name:'TimeX Logistics',version:'1.0.0',schemaVersion:SCHEMA_VERSION,dialect:postgres?'postgres':'sqlite',role:employee.role,workbookPreset:preset.preset,presetAppliedAt:preset.appliedAt||null});
+        const deploy=resolveDeployMode();
+        const gps=db.prepare('SELECT enabled FROM wheelseye_config WHERE id=1').get();
+        return json(res,200,{name:'TimeX Logistics',version:'1.1.0',schemaVersion:SCHEMA_VERSION,dialect:postgres?'postgres':'sqlite',role:employee.role,workbookPreset:preset.preset,presetAppliedAt:preset.appliedAt||null,deployMode:deploy.mode,wheelseyeEnabled:Boolean(gps?.enabled)});
       }
       if(path.startsWith('/api/workbook')){
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
         const payload=req.method==='POST'?await body(req,20*1024*1024):null;
         const result=workbookRoutes(db,employee,req.method,path,url,payload);
+        if(result!==undefined)return json(res,200,result);
+      }
+      if(req.method==='POST'&&path==='/api/integrations/wheelseye/webhook'){
+        rate('wheelseye-webhook:'+clientIp(req),120,60);
+        const payload=await body(req,512*1024);
+        return json(res,200,await wheelseyeWebhookRoute(db,req,payload));
+      }
+      if(path.startsWith('/api/integrations/wheelseye')){
+        const {employee}=auth(req);
+        if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        const payload=req.method==='POST'?await body(req,2*1024*1024):null;
+        const result=await wheelseyeRoutes(db,employee,req.method,path,url,payload,wheelseyeFetch);
+        if(result!==undefined)return json(res,200,result);
+      }
+      if(path.startsWith('/api/migrations')){
+        const {employee}=auth(req);
+        if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        const payload=req.method==='POST'?await body(req,6*1024*1024):null;
+        const result=migrationsRoutes(db,employee,req.method,path,url,payload);
+        if(result&&result._rawSql){
+          const snap=result._rawSql;
+          res.writeHead(200,{
+            'Content-Type':'application/sql; charset=utf-8',
+            'Content-Disposition':`attachment; filename="${snap.filename}"`,
+            'X-Content-SHA256':snap.checksum,
+            'Cache-Control':'private, no-store',
+          });
+          return res.end(snap.sql);
+        }
         if(result!==undefined)return json(res,200,result);
       }
       json(res,404,{error:'Not found'});

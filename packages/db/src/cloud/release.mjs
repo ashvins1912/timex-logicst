@@ -22,6 +22,9 @@ if (config.deployment === "vercel" && process.env.VERCEL === "1") {
     (env.TIMEX_INITIALIZE === "1" || env.TIMEX_MIGRATE_SCHEMA === "1") &&
     env.DATABASE_URL?.trim()
   ) {
+    const { assertDeployModeSafe } = await import("./deploy-mode.js");
+    const deploy = assertDeployModeSafe(env);
+    console.log("TimeX deploy mode:", deploy.mode);
     const run = spawnSync(process.execPath, ["packages/db/src/cloud/migrate.js"], {
       stdio: "inherit",
       env: {

@@ -41,6 +41,16 @@ export const modules = [
     "One-time preset Excel workbook: bookings, routes, GPS, attendance and archive.",
   ],
   [
+    "Fleet & GPS",
+    "◎",
+    "WheelsEye GPS integration, live vehicle tracking and geofence checkpoints.",
+  ],
+  [
+    "Deploy & Migrations",
+    "⇄",
+    "Retain/Fresh deploy mode, SQL snapshots, preflight checks and migrations.",
+  ],
+  [
     "Security & backup",
     "⚿",
     "Encrypted backups, session control and audit logs.",
@@ -64,6 +74,8 @@ export function available(name, profile) {
       "My password",
       ...(profile.role === "staff" ? ["Staff Cash"] : []),
     ].includes(name);
+  if (["Fleet & GPS", "Deploy & Migrations"].includes(name))
+    return ["owner", "admin"].includes(profile.role);
   if (
     [
       "Accounts",

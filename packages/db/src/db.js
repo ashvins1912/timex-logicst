@@ -712,6 +712,93 @@ export function openDb(path = process.env.TIMEX_DB || 'data/timex.sqlite') {
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   }
+  if(db.prepare('PRAGMA user_version').get().user_version<31){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      if(db.prepare('PRAGMA user_version').get().user_version<31)db.exec(`
+        CREATE TABLE IF NOT EXISTS wheelseye_config(
+          id INTEGER PRIMARY KEY CHECK(id=1),
+          enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN(0,1)),
+          provider_name TEXT NOT NULL DEFAULT 'WheelsEye',
+          api_base_url TEXT NOT NULL DEFAULT 'https://api.wheelseye.com',
+          auth_mode TEXT NOT NULL DEFAULT 'query' CHECK(auth_mode IN('query','bearer')),
+          poll_interval_minutes INTEGER NOT NULL DEFAULT 5 CHECK(poll_interval_minutes BETWEEN 1 AND 1440),
+          geofence_hub_name TEXT NOT NULL DEFAULT 'TimeX SHAHDOL',
+          geofence_lat REAL NOT NULL DEFAULT 23.2974,
+          geofence_lng REAL NOT NULL DEFAULT 81.3623,
+          geofence_radius_m INTEGER NOT NULL DEFAULT 100 CHECK(geofence_radius_m BETWEEN 25 AND 50000),
+          auto_checkpoint INTEGER NOT NULL DEFAULT 1 CHECK(auto_checkpoint IN(0,1)),
+          last_sync_at TEXT NOT NULL DEFAULT '',
+          last_sync_status TEXT NOT NULL DEFAULT 'never',
+          last_sync_message TEXT NOT NULL DEFAULT '',
+          updated_by TEXT REFERENCES employees(id),
+          updated_at TEXT NOT NULL DEFAULT ''
+        );
+        INSERT OR IGNORE INTO wheelseye_config(id) VALUES(1);
+        CREATE TABLE IF NOT EXISTS wheelseye_vehicles(
+          vehicle_no TEXT PRIMARY KEY,
+          device_id TEXT NOT NULL DEFAULT '',
+          device_type TEXT NOT NULL DEFAULT 'GPS',
+          route TEXT NOT NULL DEFAULT '',
+          vehicle_id INTEGER REFERENCES vehicles(id),
+          active INTEGER NOT NULL DEFAULT 1 CHECK(active IN(0,1)),
+          last_lat REAL,
+          last_lng REAL,
+          last_location TEXT NOT NULL DEFAULT '',
+          speed_kmph REAL NOT NULL DEFAULT 0,
+          ignition TEXT NOT NULL DEFAULT '',
+          gps_status TEXT NOT NULL DEFAULT '',
+          gps_updated_at TEXT NOT NULL DEFAULT '',
+          synced_at TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'manual'
+        );
+        CREATE TABLE IF NOT EXISTS wheelseye_checkpoints(
+          id INTEGER PRIMARY KEY,
+          vehicle_no TEXT NOT NULL,
+          hub_name TEXT NOT NULL DEFAULT 'TimeX SHAHDOL',
+          event_type TEXT NOT NULL CHECK(event_type IN('ENTRY','EXIT','STOP','MOVING','ARRIVED')),
+          event_time_ist TEXT NOT NULL DEFAULT '',
+          lat REAL,
+          lng REAL,
+          distance_m REAL,
+          route TEXT NOT NULL DEFAULT '',
+          evidence TEXT NOT NULL DEFAULT '',
+          booking_date TEXT NOT NULL DEFAULT '',
+          recorded_by TEXT REFERENCES employees(id),
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS wheelseye_checkpoints_vehicle ON wheelseye_checkpoints(vehicle_no,created_at);
+        CREATE TABLE IF NOT EXISTS wheelseye_sync_log(
+          id INTEGER PRIMARY KEY,
+          trigger_type TEXT NOT NULL CHECK(trigger_type IN('manual','webhook','import','scheduled')),
+          actor_id TEXT REFERENCES employees(id),
+          status TEXT NOT NULL CHECK(status IN('success','partial','failed','unconfigured')),
+          vehicles_updated INTEGER NOT NULL DEFAULT 0,
+          checkpoints_added INTEGER NOT NULL DEFAULT 0,
+          message TEXT NOT NULL DEFAULT '',
+          occurred_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS sql_migrations_log(
+          id INTEGER PRIMARY KEY,
+          migration_id TEXT UNIQUE NOT NULL,
+          name TEXT NOT NULL,
+          deploy_mode TEXT NOT NULL DEFAULT 'retain' CHECK(deploy_mode IN('retain','fresh')),
+          schema_from INTEGER NOT NULL DEFAULT 0,
+          schema_to INTEGER NOT NULL DEFAULT 0,
+          checksum_sha256 TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL CHECK(status IN('dry_run','applied','rolled_back','failed')),
+          statements_count INTEGER NOT NULL DEFAULT 0,
+          backup_file TEXT NOT NULL DEFAULT '',
+          summary_json TEXT NOT NULL DEFAULT '{}',
+          actor_id TEXT REFERENCES employees(id),
+          executed_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS sql_migrations_log_time ON sql_migrations_log(executed_at,id);
+        PRAGMA user_version=31;`);
+      if(db.prepare('PRAGMA foreign_key_check').all().length)throw Error('Invalid references');
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');db.close();throw error;}
+  }
   return db;
 }
 export function hashPassword(password) {
