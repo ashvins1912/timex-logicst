@@ -1,6 +1,7 @@
+import { databaseUrl } from "./transport.js";
 import pg from "pg";
 if (!process.env.DATABASE_URL) throw Error("Set DATABASE_URL");
-const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+const client = new pg.Client({ connectionString: databaseUrl(process.env.DATABASE_URL) });
 await client.connect();
 try {
   const {

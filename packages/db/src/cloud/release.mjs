@@ -1,3 +1,4 @@
+import { databaseUrl } from "./transport.js";
 import { settings } from "./settings.js";
 import { missingSettings } from "./environment.js";
 import { spawnSync } from "node:child_process";
@@ -21,10 +22,19 @@ if (config.deployment === "vercel" && process.env.VERCEL === "1") {
   }
   const directUrl = env.DATABASE_URL_UNPOOLED || env.DATABASE_URL;
   if(env.VERCEL_ENV === "production" && missing.length)throw Error("Production configuration incomplete. Release blocked.");
+  if (env.VERCEL_ENV === "production") {
+    databaseUrl(env.DATABASE_URL);
+    databaseUrl(directUrl);
+  }
   // Explicitly opt in. Never migrate a production database from a preview build.
-  if (
+  if (env.VERCEL_ENV === "production" && env.TIMEX_MIGRATE_SCHEMA === "1") {
+    if (env.TIMEX_INITIALIZE === "1" || (env.TIMEX_DEPLOY_MODE || "retain") !== "retain" || env.TIMEX_SEED_WORKBOOK === "1")
+      throw Error("Use a dedicated retain-only migration release");
+    const {protectedRelease}=await import("./protected-release.mjs");
+    await protectedRelease(directUrl,env.TIMEX_RELEASE_BACKUP_KEY);
+  } else if (
     env.VERCEL_ENV === "production" &&
-    (env.TIMEX_INITIALIZE === "1" || env.TIMEX_MIGRATE_SCHEMA === "1") &&
+    env.TIMEX_INITIALIZE === "1" &&
     directUrl?.trim()
   ) {
     const { assertDeployModeSafe } = await import("./deploy-mode.js");

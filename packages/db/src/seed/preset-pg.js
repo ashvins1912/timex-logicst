@@ -1,3 +1,4 @@
+import { databaseUrl } from "../cloud/transport.js";
 import pg from "pg";
 import { gunzipSync } from "node:zlib";
 import { readFileSync, existsSync } from "node:fs";
@@ -89,7 +90,7 @@ export async function getPresetStatusPostgres(
   presetKey = DEFAULT_PRESET_KEY,
 ) {
   if (!connectionString) throw new Error("DATABASE_URL is required.");
-  const client = new pg.Client({ connectionString });
+  const client = new pg.Client({ connectionString: databaseUrl(connectionString) });
   await client.connect();
   try {
     const res = await client.query(
@@ -128,7 +129,7 @@ export async function presetWorkbookPostgresOnce(
   } = {},
 ) {
   if (!connectionString) throw new Error("DATABASE_URL is required.");
-  const client = new pg.Client({ connectionString });
+  const client = new pg.Client({ connectionString: databaseUrl(connectionString) });
   await client.connect();
   try {
     await client.query("BEGIN");

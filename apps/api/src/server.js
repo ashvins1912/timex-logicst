@@ -6,15 +6,17 @@ import {readJsonBody as body} from './services/request-json.js';
 import {loginOtpRequired} from '../../../packages/db/src/cloud/login-policy.js';
 import {verifyDocumentScan} from './services/document-scan.js';
 import {compressUpload} from './services/image-upload.js';
-import {allowedRestrictedRoute,restricted,shipmentPredicate} from '../../../packages/shared/src/location-scope.js';
+import {allowedRestrictedRoute} from '../../../packages/shared/src/location-scope.js';
 import { pipeline } from 'node:stream/promises';
-import {businessDate} from '../../../packages/shared/src/business-date.js';
+import {createDashboardController} from './controllers/dashboard.js';
 import { buildMessaging,webhookConfig,otpConfiguration } from './services/messaging.js';
 import {selectOtpContact} from './services/otp-contacts.js';
 import { BackupManager, validateBackupSettings } from './services/backup.js';
 import { requireOwner, securityRoutes, securityAudit } from './routes/security.js';
 import { createServer } from 'node:http';
-import { isIP } from 'node:net';
+import {createLimiter,localReadLimiter} from './models/rate-window.js';
+import {clientAddress,checkRequest} from './middleware/request-policy.js';
+import {json} from './views/http.js';
 import { isAbsolute } from 'node:path';
 import { randomBytes, randomInt, randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -27,12 +29,11 @@ import { renderPdf } from './services/printing.js';
 import {customerAccess,customerTrack} from './routes/customer-tracking.js';
 import { trackingRoutes } from './routes/tracking.js';
 import { hrRoutes, claimSalaryMessage, finishSalaryMessage, salaryMessageStatus } from './routes/hr.js';
-import { reportsContext, report, reportCsv } from './routes/reports.js';
+import {createReportController} from './controllers/reports.js';
 import { accountingRoutes } from './routes/accounting.js';
 import {staffCashRoutes} from './routes/staff-cash.js';
 import {vendorRoutes} from './routes/vendor-payments.js';
 import {workbookRoutes} from './routes/workbook.js';
-import {countMissingBookingParties} from '../../../packages/db/src/seed/sync-parties.js';
 import {wheelseyeRoutes,wheelseyeWebhookRoute} from './routes/wheelseye.js';
 import {migrationsRoutes} from './routes/migrations.js';
 import {resolveDeployMode} from '../../../packages/db/src/cloud/deploy-mode.js';
@@ -40,7 +41,6 @@ import {getPresetStatus,loadWorkbookBundle,presetWorkbookOnce} from '../../../pa
 const sha = value=>createHash('sha256').update(value).digest('hex');
 const token=()=>randomBytes(32).toString('hex');
 const fail=(status,message)=>Object.assign(new Error(message),{status});
-const json=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(data));};
 const dummyHash=hashPassword(token());
 const cookie=(value,secure,maxAge)=>`timex_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure?'; Secure':''}`;
 export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token(),githubAuthConfig,githubFetch=fetch,wheelseyeFetch=fetch}={}){
@@ -65,20 +65,11 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
     }catch{finishSalaryMessage(db,payrollId,job.attempt,false);}
     return {...salaryMessageStatus(db,payrollId),configured:true};
   }
-  function clientIp(req){
-    // Only an explicitly enabled loopback reverse proxy can supply the address.
-    // Its configuration must overwrite X-Real-IP, never forward client input.
-    const peer=req.socket?.remoteAddress || 'unknown';
-    const real=req.headers['x-real-ip'];
-    if(postgres&&process.env.VERCEL==='1'&&typeof real==='string'&&isIP(real))return real;
-    return trustLoopbackProxy&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(peer)&&typeof real==='string'&&isIP(real)?real:peer;
-  }
-  function rate(key,max,seconds){const now=Date.now();if(postgres){
-      const row=db.prepare('INSERT INTO rate_limits(key,count,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.expires>? THEN rate_limits.count+1 ELSE 1 END,expires=CASE WHEN rate_limits.expires>? THEN rate_limits.expires ELSE excluded.expires END RETURNING count').get(key,now+seconds*1000,now,now);
-      if(row.count>max)throw fail(429,'Too many attempts. Try again later.');
-      return;
-    }
-    const row=db.prepare('SELECT * FROM rate_limits WHERE key=?').get(key);if(row&&row.expires>now){if(row.count>=max)throw fail(429,'Too many attempts. Try again later.');db.prepare('UPDATE rate_limits SET count=count+1 WHERE key=?').run(key);}else db.prepare('INSERT OR REPLACE INTO rate_limits VALUES(?,?,?)').run(key,1,now+seconds*1000);}
+  const clientIp=req=>clientAddress(req,postgres&&process.env.VERCEL==='1',trustLoopbackProxy);
+  const rate=createLimiter(db);
+  const readRate=postgres?rate:localReadLimiter();
+  const serveDashboard=createDashboardController({db,auth,rate});
+  const serveReport=createReportController({db,auth,rate,renderPdf});
   function auth(req){const raw=/(?:^|;\s*)timex_session=((?:pwd\.)?[a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1];if(!raw||(otpRequired&&raw.startsWith('pwd.')))throw fail(401,'Sign in required.');
     const employee=db.prepare('SELECT e.id,e.name,e.role,e.branch_id,e.active,e.must_change_password,e.accountant_all_branches,EXISTS(SELECT 1 FROM employee_location_scopes ls WHERE ls.employee_id=e.id) location_restricted,b.active branch_active FROM sessions s JOIN employees e ON e.id=s.employee_id LEFT JOIN branches b ON b.id=e.branch_id WHERE s.token_hash=? AND s.expires>?').get(sha(raw),Date.now());
     if(!accessible(employee))throw fail(401,'Sign in required.');
@@ -94,6 +85,8 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
   const server=createServer(async(req,res)=>{
     const requestId=randomUUID(),started=Date.now();
     res.setHeader('X-Request-Id',requestId);
+    res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
     const moduleName=(()=>{try{const p=new URL(req.url,'http://localhost').pathname.split('/')[2];return ['login','verify','auth','me','logout','dashboard','branches','employees','bookings','manifests','tracking','hr','accounts','reports','security','staff-cash','vendors','booking-context','manifest-context'].includes(p)?p:'other';}catch{return 'other';}})();
     res.once?.('finish',()=>{const duration=Date.now()-started;if(res.statusCode>=500||duration>=2000)console.warn(JSON.stringify({event:'http_request',requestId,module:moduleName,status:res.statusCode,durationMs:duration}));});
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
@@ -103,14 +96,15 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       const url=new URL(req.url,'http://localhost');const path=url.pathname;
       const mutate=(actor,payload,handler)=>{
         if(req.method!=='POST')return handler(db);
-        const key=mutationKey(req);
+        const key=mutationKey(req,secure);
+        rate('mutation:'+actor.id,90,60);
         const result=idempotentMutation(db,actor,path+url.search,payload,key,otpSecret,handler);
         // Only acknowledge after the receipt and business transaction have committed.
         // A replay proves the original committed operation; errors never acknowledge.
         if(key&&result!==undefined)res.setHeader('X-TimeX-DB-Commit',key);
         return result;
       };
-      if(req.method==='POST'&&(['cross-site','same-site'].includes(req.headers['sec-fetch-site'])||(publicOrigin&&req.headers.origin&&req.headers.origin!==publicOrigin)))throw fail(403,'Cross-site requests blocked.');
+      checkRequest(req,path,publicOrigin,clientIp(req),req.method==='GET'?readRate:rate);
       if(req.method==='GET'&&path==='/api/security/messaging'){
         requireOwner(auth(req).employee);
         return json(res,200,{...messaging.status,otp:deliverOtp?'test-adapter':messaging.status.otp,whatsapp:deliverSalaryWhatsApp?'test-adapter':messaging.status.whatsapp});
@@ -306,11 +300,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         return json(res,200,(()=>{const actor=auth(req).employee;return mutate(actor,payload,store=>staffCashRoutes(store,actor,path,req.method,payload,url));})());
       }
       if(req.method==='GET'&&['/api/reports/context','/api/reports','/api/reports/csv','/api/reports/pdf'].includes(path)){
-        const {employee}=auth(req);if(path.endsWith('/context'))return json(res,200,reportsContext(db,employee));
-        const result=report(db,employee,url);
-        if(path.endsWith('/csv')){const bytes=Buffer.from(reportCsv(result));res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="timex-'+result.type+'-'+result.from+'.csv"','Cache-Control':'no-store','Content-Length':bytes.length});return res.end(bytes);}
-        if(path.endsWith('/pdf')){if(result.rows.length>500)throw fail(422,'PDF supports up to 500 report rows. Narrow the date range or use CSV.');rate('print:'+employee.id,60,60);const bytes=await renderPdf('report','a4',result);const current=auth(req).employee;if(current.role!==employee.role||current.branch_id!==employee.branch_id||current.must_change_password)throw fail(403,'Report access changed. Refresh.');report(db,current,url);res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'inline; filename="timex-'+result.type+'-'+result.from+'.pdf"','Cache-Control':'no-store','Content-Length':bytes.length});return res.end(bytes);}
-        return json(res,200,result);
+        return await serveReport(req,res,url);
       }
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/security(?:\/|$)/.test(path)){
         const {employee}=auth(req);requireOwner(employee);
@@ -349,116 +339,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         return json(res,200,mutate(auth(req).employee,payload,store=>securityRoutes(store,auth(req).employee,path,req.method,payload,url)));
       }
       if(req.method==='GET'&&path==='/api/dashboard'){
-        const {employee}=auth(req);
-        if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
-        const isLocScoped=restricted(employee);
-        const branches=employee.role==='owner'?db.prepare('SELECT id,name,code,active FROM branches ORDER BY name').all():db.prepare('SELECT id,name,code,active FROM branches WHERE id=?').all(employee.branch_id);
-        const branch=url.searchParams.get('branch'); if(branch&&!branches.some(b=>String(b.id)===branch))throw fail(403,'Branch not available.');
-        const scope=branch?Number(branch):employee.branch_id;
-        const selectedBranch=(employee.role==='owner'&&!branch)?null:branches.find(b=>Number(b.id)===scope)||null;
-        const where=employee.role==='owner'&&!branch?'1=1':'c.branch_id=?';const filter=isLocScoped?shipmentPredicate(employee):{sql:where,args:where==='1=1'?[]:[scope]};const args=filter.args;
-        const date=businessDate();
-        const phase=`CASE WHEN c.status='Delivered' THEN 'Delivered'
-          WHEN r.resolved_at IS NOT NULL AND r.resolved_received=0 THEN 'Exception closed'
-          WHEN r.item_id IS NOT NULL AND (r.received_nag<c.nag OR r.damaged_nag>0) AND r.resolved_at IS NULL THEN 'Exception open'
-          WHEN i.inscan_at IS NOT NULL THEN 'Pending delivery' ELSE c.status END`;
-        const scoped=`SELECT c.*, ${phase} phase, d.consignor_id, d.payment_mode FROM consignments c LEFT JOIN booking_details d ON d.consignment_id=c.id LEFT JOIN manifest_items i ON i.consignment_id=c.id AND i.released=0 LEFT JOIN manifests m ON m.id=i.manifest_id LEFT JOIN shipment_receipts r ON r.item_id=i.id WHERE ${filter.sql}`;
-        const rawTotals=db.prepare(`WITH scoped AS (${scoped}) SELECT COUNT(*) total,COALESCE(SUM(nag),0) nag,COALESCE(SUM(phase='In transit'),0) transit,COALESCE(SUM(phase='Pending delivery' OR phase='Exception open'),0) arrived,COALESCE(SUM(phase='Pending delivery'),0) pending,COALESCE(SUM(phase='Exception open'),0) exceptions,COALESCE(SUM(phase='Exception closed'),0) closed,COALESCE(SUM(phase='Delivered'),0) delivered FROM scoped`).get(...args);
-        const liveTotals={
-          total:Number(rawTotals?.total||0),nag:Number(rawTotals?.nag||0),transit:Number(rawTotals?.transit||0),
-          arrived:Number(rawTotals?.arrived||0),pending:Number(rawTotals?.pending||0),exceptions:Number(rawTotals?.exceptions||0),
-          closed:Number(rawTotals?.closed||0),delivered:Number(rawTotals?.delivered||0),
-        };
-        const liveTrendRows=db.prepare(`WITH scoped AS (${scoped}) SELECT booked_on day,COUNT(*) count FROM scoped WHERE booked_on BETWEEN date(?,'-6 days') AND ? GROUP BY booked_on ORDER BY booked_on`).all(...args,date,date);
-        const liveRecentRows=db.prepare(`WITH scoped AS (${scoped}) SELECT s.bilty_no,s.destination,s.nag,s.phase status,s.booked_on,s.payment_mode payment_type,COALESCE(p.name,'') consignor FROM scoped s LEFT JOIN parties p ON p.id=s.consignor_id ORDER BY s.id DESC LIMIT 8`).all(...args);
-        const liveConsignors=db.prepare(`WITH scoped AS (${scoped}) SELECT COALESCE(NULLIF(TRIM(p.name),''),'Unspecified') name,COUNT(*) bookings,COALESCE(SUM(s.nag),0) nag,SUM(CASE WHEN s.phase='Delivered' THEN 1 ELSE 0 END) delivered FROM scoped s LEFT JOIN parties p ON p.id=s.consignor_id GROUP BY COALESCE(NULLIF(TRIM(p.name),''),'Unspecified') ORDER BY bookings DESC LIMIT 20`).all(...args);
-        const livePayments=db.prepare(`WITH scoped AS (${scoped}) SELECT COALESCE(NULLIF(TRIM(payment_mode),''),'Legacy') label,COUNT(*) count,COALESCE(SUM(nag),0) nag FROM scoped GROUP BY COALESCE(NULLIF(TRIM(payment_mode),''),'Legacy')`).all(...args);
-        const liveDests=db.prepare(`WITH scoped AS (${scoped}) SELECT COALESCE(NULLIF(TRIM(destination),''),'Unspecified') label,COUNT(*) count,COALESCE(SUM(nag),0) nag FROM scoped GROUP BY COALESCE(NULLIF(TRIM(destination),''),'Unspecified') ORDER BY count DESC LIMIT 20`).all(...args);
-
-        // Merge seeded workbook_bookings for non-location-restricted users so Dashboard populates immediately after preset seed.
-        let wbTotals={total:0,nag:0,pending:0,delivered:0};
-        let wbTrendRows=[],wbRecentRows=[],wbConsignors=[],wbPayments=[],wbDests=[],trendDate=date,trendFallback=false;
-        let workbookPreset=false;
-        try{workbookPreset=Boolean(getPresetStatus(db).preset);}catch{}
-        if(!isLocScoped){
-          let wbWhere='1=1',wbArgs=[];
-          if(selectedBranch){
-            const bName=String(selectedBranch.name||'').trim().toUpperCase();
-            wbWhere='UPPER(TRIM(source_station))=?';wbArgs=[bName];
-          }
-          wbWhere+=' AND NOT EXISTS (SELECT 1 FROM migration_booking_ids l WHERE l.source_booking_id=workbook_bookings.booking_id)';
-          try{
-            const wt=db.prepare(`SELECT COUNT(*) total,COALESCE(SUM(nag),0) nag,SUM(CASE WHEN delivery_status='Delivered' THEN 1 ELSE 0 END) delivered,SUM(CASE WHEN delivery_status<>'Delivered' THEN 1 ELSE 0 END) pending,MAX(NULLIF(booking_date,'')) max_date FROM workbook_bookings WHERE ${wbWhere}`).get(...wbArgs);
-            wbTotals={total:Number(wt?.total||0),nag:Number(wt?.nag||0),delivered:Number(wt?.delivered||0),pending:Number(wt?.pending||0)};
-            if(wbTotals.total>0){
-              wbTrendRows=db.prepare(`SELECT booking_date day,COUNT(*) count FROM workbook_bookings WHERE ${wbWhere} AND booking_date BETWEEN date(?,'-6 days') AND ? GROUP BY booking_date ORDER BY booking_date`).all(...wbArgs,date,date);
-              const hasRecent=liveTrendRows.some(r=>Number(r.count)>0)||wbTrendRows.some(r=>Number(r.count)>0);
-              if(!hasRecent&&wt?.max_date){
-                trendDate=String(wt.max_date);trendFallback=true;
-                wbTrendRows=db.prepare(`SELECT booking_date day,COUNT(*) count FROM workbook_bookings WHERE ${wbWhere} AND booking_date BETWEEN date(?,'-6 days') AND ? GROUP BY booking_date ORDER BY booking_date`).all(...wbArgs,trendDate,trendDate);
-              }
-              wbRecentRows=db.prepare(`SELECT bilty_no,destination,nag,delivery_status status,booking_date booked_on,payment_type,from_party consignor FROM workbook_bookings WHERE ${wbWhere} ORDER BY booking_date DESC, bilty_no DESC LIMIT 8`).all(...wbArgs);
-              wbConsignors=db.prepare(`SELECT UPPER(TRIM(from_party)) name,COUNT(*) bookings,COALESCE(SUM(nag),0) nag,SUM(CASE WHEN delivery_status='Delivered' THEN 1 ELSE 0 END) delivered FROM workbook_bookings WHERE ${wbWhere} AND TRIM(from_party)<>'' GROUP BY UPPER(TRIM(from_party)) ORDER BY bookings DESC LIMIT 20`).all(...wbArgs);
-              wbPayments=db.prepare(`SELECT COALESCE(NULLIF(UPPER(TRIM(payment_type)),''),'Unspecified') label,COUNT(*) count,COALESCE(SUM(nag),0) nag FROM workbook_bookings WHERE ${wbWhere} GROUP BY COALESCE(NULLIF(UPPER(TRIM(payment_type)),''),'Unspecified')`).all(...wbArgs);
-              wbDests=db.prepare(`SELECT COALESCE(NULLIF(UPPER(TRIM(destination)),''),'Unspecified') label,COUNT(*) count,COALESCE(SUM(nag),0) nag FROM workbook_bookings WHERE ${wbWhere} GROUP BY COALESCE(NULLIF(UPPER(TRIM(destination)),''),'Unspecified') ORDER BY count DESC LIMIT 20`).all(...wbArgs);
-            }
-          }catch{}
-        }
-
-        const totals={
-          total:liveTotals.total+wbTotals.total,
-          nag:liveTotals.nag+wbTotals.nag,
-          transit:liveTotals.transit,
-          arrived:liveTotals.arrived+wbTotals.pending,
-          pending:liveTotals.pending+wbTotals.pending,
-          exceptions:liveTotals.exceptions,
-          closed:liveTotals.closed,
-          delivered:liveTotals.delivered+wbTotals.delivered,
-          liveTotal:liveTotals.total,
-          workbookTotal:wbTotals.total,
-        };
-        const trendMap=new Map();
-        for(const r of [...liveTrendRows,...wbTrendRows]){if(!r.day)continue;trendMap.set(r.day,(trendMap.get(r.day)||0)+Number(r.count||0));}
-        const trend=[...trendMap.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([day,count])=>({day,count}));
-
-        const recent=[
-          ...liveRecentRows.map(r=>({bilty_no:r.bilty_no,destination:r.destination,nag:Number(r.nag||0),status:r.status,booked_on:r.booked_on,payment_type:r.payment_type||'',consignor:r.consignor||'',source:'live'})),
-          ...wbRecentRows.map(r=>({bilty_no:String(r.bilty_no),destination:r.destination,nag:Number(r.nag||0),status:r.status,booked_on:r.booked_on,payment_type:r.payment_type||'',consignor:r.consignor||'',source:'workbook'})),
-        ].sort((a,b)=>String(b.booked_on||'').localeCompare(String(a.booked_on||''))||(a.source==='live'?-1:1)).slice(0,8);
-
-        const cMap=new Map();
-        for(const r of [...liveConsignors,...wbConsignors]){
-          const key=String(r.name||'Unspecified').trim().toUpperCase();if(!key)continue;
-          const prev=cMap.get(key)||{name:key,bookings:0,nag:0,delivered:0};
-          prev.bookings+=Number(r.bookings||0);prev.nag+=Number(r.nag||0);prev.delivered+=Number(r.delivered||0);
-          cMap.set(key,prev);
-        }
-        const topConsignors=[...cMap.values()].sort((a,b)=>b.bookings-a.bookings||a.name.localeCompare(b.name)).slice(0,10).map(r=>({...r,pending:Math.max(0,r.bookings-r.delivered)}));
-
-        const pMap=new Map();
-        for(const r of [...livePayments,...wbPayments]){
-          const key=String(r.label||'Unspecified').trim().toUpperCase();
-          const prev=pMap.get(key)||{label:key,count:0,nag:0};
-          prev.count+=Number(r.count||0);prev.nag+=Number(r.nag||0);
-          pMap.set(key,prev);
-        }
-        const paymentSummary=[...pMap.values()].sort((a,b)=>b.count-a.count);
-
-        const dMap=new Map();
-        for(const r of [...liveDests,...wbDests]){
-          const key=String(r.label||'Unspecified').trim().toUpperCase();
-          const prev=dMap.get(key)||{label:key,count:0,nag:0};
-          prev.count+=Number(r.count||0);prev.nag+=Number(r.nag||0);
-          dMap.set(key,prev);
-        }
-        const topDestinations=[...dMap.values()].sort((a,b)=>b.count-a.count).slice(0,8);
-
-        const totalParties=Number((employee.role==='owner'?db.prepare('SELECT COUNT(*) AS n FROM parties').get():db.prepare('SELECT COUNT(*) AS n FROM parties WHERE branch_id=?').get(employee.branch_id))?.n||0);
-        const branchParties=selectedBranch?Number(db.prepare('SELECT COUNT(*) AS n FROM parties WHERE branch_id=? AND active=1').get(selectedBranch.id)?.n||0):totalParties;
-        const missingFromBookings=(!isLocScoped&&employee.role==='owner'&&wbTotals.total>0)?countMissingBookingParties(db):0;
-        const partySummary={totalParties,branchParties,missingFromBookings};
-
-        return json(res,200,{employee,branches,totals,trend,trendDate,trendFallback,recent,topConsignors,paymentSummary,topDestinations,partySummary,workbookPreset,date,locationScoped:isLocScoped});
+        return serveDashboard(req,res,url);
       }
       if(req.method==='GET'&&path==='/api/meta'){
         const {employee}=auth(req);
@@ -490,8 +371,17 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(path.startsWith('/api/migrations')){
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        const hosted=secure||postgres;
+        if(hosted && ['/api/migrations/execute','/api/migrations/fresh-reset'].includes(path))
+          throw fail(403,'Use the private deployment workflow.');
+        if(path==='/api/migrations/export.sql')requireOwner(employee);
+        rate('migration:'+employee.id,30,60);
         const payload=req.method==='POST'?await body(req,8*1024*1024):null;
-        const result=await migrationsRoutes(db,employee,req.method,path,url,payload);
+        const result=await migrationsRoutes(db,auth(req).employee,req.method,path,url,payload);
+        if(hosted && path==='/api/migrations/status' && result){
+          result.canExecuteSql=false;
+          result.canResetFresh=false;
+        }
         if(result&&result._rawSql){
           const snap=result._rawSql;
           res.writeHead(200,{
@@ -505,8 +395,11 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         if(result!==undefined)return json(res,200,result);
       }
       json(res,404,{error:'Not found'});
-    }catch(e){const status=e.status||500;if(!res.headersSent){res.removeHeader?.('X-TimeX-DB-Commit');json(res,status,{error:e.status?e.message:'Something went wrong.',...(status>=500?{requestId}:{})},status===503?{'Retry-After':'5'}:{});}else res.end();if(status>=500)console.error(JSON.stringify({event:'request_failure',requestId,module:moduleName,stage:authStage||'request',status,code:typeof e.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(e.code)?e.code:'UNEXPECTED'}));}
+    }catch(e){const status=e.status||500;if(!res.headersSent){res.removeHeader?.('X-TimeX-DB-Commit');json(res,status,{error:e.status?e.message:'Something went wrong.',...(status>=500?{requestId}:{})},status===503?{'Retry-After':'5'}:status===429?{'Retry-After':String(e.retryAfter||60)}:status===405?{Allow:'GET, POST'}:{});}else res.end();if(status>=500)console.error(JSON.stringify({event:'request_failure',requestId,module:moduleName,stage:authStage||'request',status,code:typeof e.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(e.code)?e.code:'UNEXPECTED'}));}
   });
+  server.headersTimeout=15000;
+  server.requestTimeout=60000;
+  server.maxRequestsPerSocket=500;
   if(postgres)return server;
   server.on('listening',()=>backups.start());server.on('close',()=>{backups.stop().finally(()=>db.close());});return server;
 }
