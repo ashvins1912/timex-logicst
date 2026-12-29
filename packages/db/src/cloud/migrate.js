@@ -33,6 +33,7 @@ try {
     if (path) throw Error("Import requires a fresh destination");
     const version=(await query("SELECT version FROM timex_meta")).rows[0]?.version;
     if(version===SCHEMA_VERSION)console.log("Already initialized");
+    else if(process.env.VERCEL==="1") throw Error("Initialization cannot upgrade an existing deployment. Use the protected migration workflow.");
     else await upgradeSchema(query,version);
   } else {
     await query(`CREATE TABLE timex_meta(version int primary key,revision bigint not null);

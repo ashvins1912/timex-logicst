@@ -53,3 +53,11 @@ Other business routes still combine controller and model code. Migrate them one 
 - [OWASP SQL Injection Prevention](https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html)
 - [PostgreSQL TLS verification](https://www.postgresql.org/docs/current/libpq-ssl.html)
 - [node-postgres SSL configuration](https://node-postgres.com/features/ssl)
+
+## Production upgrade from 32 to 33
+
+The production migration switch TIMEX_MIGRATE_SCHEMA=1 requires retain mode with initialization and seed switches off. It accepts only schema 32 or the already upgraded 33. The direct PostgreSQL transaction and application write lock protect the upgrade. Allow a quiet window for the export. Failed readback, decryption, integrity checks or an unexpected active owner count stop the upgrade. Reset the switch to 0 after the release. Preview builds cannot start this workflow.
+
+The private Blob store holds encrypted portable application backups under release/v32/. The production-only TIMEX_RELEASE_BACKUP_KEY must be preserved separately from the archive. Keep a copy in an approved recovery vault before changing the key or deleting the project. No key or production record belongs in Git, logs or chat. The archive uses the current v33 SQLite format with an empty mutation table. It excludes active sessions, OTP challenges and request counters. It is a point-in-time data export and does not preserve provider roles, configuration or later writes.
+
+To recover, obtain the private archive and supply its matching key as TIMEX_BACKUP_KEY in an isolated operator environment. Run npm run restore -- archive.timexbak new.sqlite. Set DATABASE_URL to an empty, isolated PostgreSQL destination and run npm run db:migrate -- new.sqlite. Verify owner access, row counts, balances and reconciliation before any cutover. Do not overwrite a live database. This release backup does not schedule recurring backups.

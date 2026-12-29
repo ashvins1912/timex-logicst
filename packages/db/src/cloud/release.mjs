@@ -27,9 +27,14 @@ if (config.deployment === "vercel" && process.env.VERCEL === "1") {
     databaseUrl(directUrl);
   }
   // Explicitly opt in. Never migrate a production database from a preview build.
-  if (
+  if (env.VERCEL_ENV === "production" && env.TIMEX_MIGRATE_SCHEMA === "1") {
+    if (env.TIMEX_INITIALIZE === "1" || (env.TIMEX_DEPLOY_MODE || "retain") !== "retain" || env.TIMEX_SEED_WORKBOOK === "1")
+      throw Error("Use a dedicated retain-only migration release");
+    const {protectedRelease}=await import("./protected-release.mjs");
+    await protectedRelease(directUrl,env.TIMEX_RELEASE_BACKUP_KEY);
+  } else if (
     env.VERCEL_ENV === "production" &&
-    (env.TIMEX_INITIALIZE === "1" || env.TIMEX_MIGRATE_SCHEMA === "1") &&
+    env.TIMEX_INITIALIZE === "1" &&
     directUrl?.trim()
   ) {
     const { assertDeployModeSafe } = await import("./deploy-mode.js");
