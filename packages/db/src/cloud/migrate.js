@@ -9,12 +9,12 @@ const path = process.argv[2];
 import { assertDeployModeSafe } from "./deploy-mode.js";
 assertDeployModeSafe(process.env);
 if (!process.env.DATABASE_URL || (path && !existsSync(path)))
-  throw Error("Set DATABASE_URL and optionally supply a SQLite v28-v31 snapshot.");
+  throw Error("Set DATABASE_URL and optionally supply a SQLite v28-v32 snapshot.");
 const schema = openDb(":memory:");
 const source = path ? new DatabaseSync(path, { readOnly: true }) : schema;
 source.exec("BEGIN");
 if (
-  ![28, 29, 30, SCHEMA_VERSION].includes(source.prepare("PRAGMA user_version").get().user_version) ||
+  ![28, 29, 30, 31, SCHEMA_VERSION].includes(source.prepare("PRAGMA user_version").get().user_version) ||
   source.prepare("PRAGMA foreign_key_check").get() ||
   source.prepare("PRAGMA integrity_check").get().integrity_check !== "ok"
 )

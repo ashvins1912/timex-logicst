@@ -240,6 +240,9 @@ export const migrations=[{from:28,to:29,description:'Branch accounting period lo
  CREATE TRIGGER changed AFTER INSERT OR UPDATE OR DELETE ON wheelseye_config FOR EACH STATEMENT EXECUTE FUNCTION timex_changed();
  CREATE TRIGGER changed AFTER INSERT OR UPDATE OR DELETE ON wheelseye_vehicles FOR EACH STATEMENT EXECUTE FUNCTION timex_changed();
  CREATE TRIGGER changed AFTER INSERT OR UPDATE OR DELETE ON wheelseye_checkpoints FOR EACH STATEMENT EXECUTE FUNCTION timex_changed();`);
+}},{from:31,to:32,description:'Encrypted DB-stored WheelsEye API and webhook credentials',async apply(query){
+ await query(`ALTER TABLE wheelseye_config ADD COLUMN IF NOT EXISTS api_token_enc TEXT NOT NULL DEFAULT '';
+ ALTER TABLE wheelseye_config ADD COLUMN IF NOT EXISTS webhook_token_enc TEXT NOT NULL DEFAULT '';`);
 }}];
 export async function upgradeSchema(query,version){
  if(!Number.isInteger(version)||version<28||version>SCHEMA_VERSION)throw Error('Unsupported PostgreSQL schema version');

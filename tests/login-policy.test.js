@@ -19,7 +19,7 @@ test('password-only mode requires valid active account, keeps rate limits, issue
   const previous=process.env.TIMEX_DISABLE_LOGIN_OTP;
   t.after(()=>{if(previous===undefined)delete process.env.TIMEX_DISABLE_LOGIN_OTP;else process.env.TIMEX_DISABLE_LOGIN_OTP=previous;});
   const db=openDb(':memory:');t.after(()=>db.close());db.dialect='postgres';
-  db.exec('CREATE TABLE timex_meta(version INTEGER,revision INTEGER); INSERT INTO timex_meta VALUES(31,1)');
+  db.exec('CREATE TABLE timex_meta(version INTEGER,revision INTEGER); INSERT INTO timex_meta VALUES(32,1)');
   const employee='TEST-OWNER', password='local-test-password', origin='https://test.example';
   db.prepare("INSERT INTO employees(id,name,password_hash,otp_destination,role) VALUES(?,?,?,?,?)").run(employee,'Test owner',hashPassword(password),'test@example.invalid','owner');
   let deliveries=0, lastCode;

@@ -372,13 +372,13 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(req.method==='POST'&&path==='/api/integrations/wheelseye/webhook'){
         rate('wheelseye-webhook:'+clientIp(req),120,60);
         const payload=await body(req,512*1024);
-        return json(res,200,await wheelseyeWebhookRoute(db,req,payload));
+        return json(res,200,await wheelseyeWebhookRoute(db,req,payload,{secretKey:otpSecret}));
       }
       if(path.startsWith('/api/integrations/wheelseye')){
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
         const payload=req.method==='POST'?await body(req,2*1024*1024):null;
-        const result=await wheelseyeRoutes(db,employee,req.method,path,url,payload,wheelseyeFetch);
+        const result=await wheelseyeRoutes(db,employee,req.method,path,url,payload,wheelseyeFetch,{secretKey:otpSecret,publicOrigin});
         if(result!==undefined)return json(res,200,result);
       }
       if(path.startsWith('/api/migrations')){

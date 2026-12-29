@@ -19,7 +19,7 @@ test('migrate 0.1 database without losing IDs, sessions or consignments',()=>{
  INSERT INTO employees VALUES('TX-000012','Legacy employee','hash','old@example.com','employee',3,1);
  INSERT INTO sessions VALUES('legacy-session','TX-000012',100);
  INSERT INTO consignments VALUES(1,55,3,'2026-12-16','Jabalpur',5,1000,50000,'Booked');`);legacy.close();
- let db=openDb(path);assert.equal(db.prepare('PRAGMA user_version').get().user_version,31);
+ let db=openDb(path);assert.equal(db.prepare('PRAGMA user_version').get().user_version,32);
  assert.equal(db.prepare("SELECT role FROM employees WHERE id='TX-000012'").get().role,'staff');
  assert.equal(db.prepare('SELECT last_number FROM employee_sequence').get().last_number,12);
  assert.equal(db.prepare('SELECT active FROM branches WHERE id=3').get().active,1);
@@ -40,7 +40,7 @@ test('migrate v4 received manifest to v5 receipt without changing bilty or manif
    INSERT INTO manifests(id,manifest_no,origin_branch_id,destination_branch_id,vehicle_id,vehicle_registration,capacity_grams,origin_name,destination_name,driver_name,driver_phone,remarks,created_by,created_at,status) VALUES(1,12,1,2,1,'MP00TEST',10000,'Origin','Destination','Driver','','','OWNER','2026-12-16','Received');
    INSERT INTO manifest_items(id,manifest_id,consignment_id,bilty_no,nag,weight_grams,goods,destination,consignor_name,consignee_name,payment_mode,amount_paise,inscan_at) VALUES(1,1,1,71,4,1000,'Boxes','Destination','A','B','PAID',50000,'2026-12-16');
    DROP TABLE security_audit; DROP TABLE hr_delivery_fuel; DROP TABLE hr_whatsapp_outbox; DROP TABLE hr_whatsapp_contacts; DROP TABLE hr_fuel; DROP TABLE hr_recoveries; DROP TABLE hr_payroll; DROP TABLE hr_balances; DROP TABLE hr_salary; DROP TABLE hr_leave; DROP TABLE hr_attendance; DROP TABLE hr_documents; DROP TABLE hr_joining; ALTER TABLE booking_details DROP COLUMN credit_pricing_pending; ALTER TABLE booking_details DROP COLUMN credit_rate_snapshot; ALTER TABLE booking_details DROP COLUMN credit_party_id; DROP TABLE credit_rates; DROP TABLE invoice_allocations; DROP TABLE freight_invoice_items; DROP TABLE freight_invoices; DROP TABLE invoice_sequences; DROP TABLE gst_profiles; DROP TABLE account_entries; DROP TABLE account_vouchers; DROP TABLE account_ledgers; DROP TABLE delivery_records; DROP TABLE shipment_receipts; PRAGMA user_version=4;`);db.close();
-  db=openDb(path);assert.equal(db.prepare('PRAGMA user_version').get().user_version,31);
+  db=openDb(path);assert.equal(db.prepare('PRAGMA user_version').get().user_version,32);
   assert.equal(db.prepare('SELECT received_nag FROM shipment_receipts').get().received_nag,4);
   assert.equal(db.prepare('SELECT bilty_no FROM consignments').get().bilty_no,71);
   assert.equal(db.prepare('SELECT manifest_no FROM manifests').get().manifest_no,12);

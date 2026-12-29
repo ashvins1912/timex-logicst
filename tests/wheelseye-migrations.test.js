@@ -452,3 +452,94 @@ test("Admin UI one-time seed API handles gzipped JSON upload, idempotency lock, 
   assert.equal(log.actor_id, "ADMIN-1");
 });
 
+test("WheelsEye UI credentials are encrypted at rest, masked in status, usable for live sync/webhook, and toggleable", async (t) => {
+  const prevApi = process.env.TIMEX_WHEELSEYE_API_TOKEN;
+  const prevHook = process.env.TIMEX_WHEELSEYE_WEBHOOK_TOKEN;
+  delete process.env.TIMEX_WHEELSEYE_API_TOKEN;
+  delete process.env.TIMEX_WHEELSEYE_WEBHOOK_TOKEN;
+  t.after(() => {
+    if (prevApi !== undefined) process.env.TIMEX_WHEELSEYE_API_TOKEN = prevApi;
+    if (prevHook !== undefined) process.env.TIMEX_WHEELSEYE_WEBHOOK_TOKEN = prevHook;
+  });
+
+  const db = openDb(":memory:");
+  const branchId = db.prepare("INSERT INTO branches(code,name) VALUES('SDL','Shahdol') RETURNING id").get().id;
+  const pwd = "StrongTestPassword!123";
+  db.prepare("INSERT INTO employees(id,name,password_hash,otp_destination,role,branch_id,active) VALUES('ADMIN-U','Admin',?,'adminu@example.invalid','admin',?,1)").run(hashPassword(pwd), branchId);
+
+  let seenUrl = "";
+  const otpMap = new Map();
+  const server = makeServer({
+    db,
+    secure: false,
+    otpSecret: "a".repeat(48),
+    publicOrigin: "https://timex-logicst.vercel.app",
+    wheelseyeFetch: async (u) => {
+      seenUrl = u;
+      return { ok: true, status: 200, json: async () => ({ data: { list: [] } }) };
+    },
+    deliverOtp: async (_, code) => { otpMap.set("ADMIN-U", code); return { accepted: true }; },
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const cookie = await signIn(base, otpMap, "ADMIN-U", pwd);
+
+  // Toggle enabled via UI button endpoint
+  const tog = await (await fetch(base + "/api/integrations/wheelseye/toggle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ enabled: true }),
+  })).json();
+  assert.equal(tog.enabled, true);
+
+  // Save API token & generate webhook secret via UI endpoint
+  const saved = await (await fetch(base + "/api/integrations/wheelseye/credentials", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ apiToken: "ui-wheelseye-secret-9876", generateWebhookToken: true }),
+  })).json();
+  assert.equal(saved.ok, true);
+  assert.match(saved.generatedWebhookToken, /^[a-f0-9]{48}$/);
+  assert.equal(saved.config.tokenConfigured, true);
+  assert.equal(saved.config.tokenSource, "ui");
+  assert.equal(saved.config.tokenMasked, "••••9876");
+  assert.equal(saved.config.webhookConfigured, true);
+  assert.equal(saved.config.webhookSource, "ui");
+  assert.equal(saved.config.webhookUrl, "https://timex-logicst.vercel.app/api/integrations/wheelseye/webhook");
+  assert.equal(saved.config.api_token_enc, undefined);
+
+  // Confirm DB stores ciphertext, never plaintext
+  const row = db.prepare("SELECT api_token_enc, webhook_token_enc FROM wheelseye_config WHERE id=1").get();
+  assert.ok(row.api_token_enc.startsWith("enc:v1:"));
+  assert.ok(!row.api_token_enc.includes("ui-wheelseye-secret-9876"));
+  assert.ok(row.webhook_token_enc.startsWith("enc:v1:"));
+
+  // Live sync uses decrypted UI token
+  const syncRes = await (await fetch(base + "/api/integrations/wheelseye/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: "{}",
+  })).json();
+  assert.equal(syncRes.ok, true);
+  assert.ok(seenUrl.includes("accessToken=ui-wheelseye-secret-9876"));
+
+  // Incoming webhook accepts generated UI secret
+  const whOk = await fetch(base + "/api/integrations/wheelseye/webhook", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-WheelsEye-Token": saved.generatedWebhookToken },
+    body: JSON.stringify({ vehicleNo: "MP20XF8741", speed: 15 }),
+  });
+  assert.equal(whOk.status, 200);
+
+  // Clear API token
+  const cleared = await (await fetch(base + "/api/integrations/wheelseye/credentials", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ clearApiToken: true }),
+  })).json();
+  assert.equal(cleared.config.tokenConfigured, false);
+  assert.equal(cleared.config.tokenSource, "none");
+});
+
+

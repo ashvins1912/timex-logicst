@@ -9,6 +9,10 @@ export default function FleetGpsHub({ employee, revision }) {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const [apiTokenInput, setApiTokenInput] = useState("");
+  const [webhookTokenInput, setWebhookTokenInput] = useState("");
+  const [generatedHook, setGeneratedHook] = useState("");
+
   const [cfgForm, setCfgForm] = useState({
     enabled: false,
     apiBaseUrl: "https://api.wheelseye.com",
@@ -69,6 +73,53 @@ export default function FleetGpsHub({ employee, revision }) {
     load();
   }, [load, revision]);
 
+  async function toggleIntegration() {
+    if (!status?.config) return;
+    setBusy(true);
+    setMsg("");
+    setErr("");
+    try {
+      const next = !status.config.enabled;
+      await api("integrations/wheelseye/toggle", { enabled: next });
+      setMsg(next ? "WheelsEye integration enabled." : "WheelsEye integration disabled.");
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateCredentials(body, successText) {
+    setBusy(true);
+    setMsg("");
+    setErr("");
+    try {
+      const res = await api("integrations/wheelseye/credentials", body);
+      if (res.generatedWebhookToken) {
+        setGeneratedHook(res.generatedWebhookToken);
+      }
+      setMsg(successText);
+      if (body.apiToken) setApiTokenInput("");
+      if (body.webhookToken) setWebhookTokenInput("");
+      if (body.clearWebhookToken) setGeneratedHook("");
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setMsg(`${label} copied to clipboard.`);
+    } catch {
+      setErr(`Copy failed — please copy the ${label.toLowerCase()} manually.`);
+    }
+  }
+
   async function saveConfig(e) {
     e.preventDefault();
     setBusy(true);
@@ -76,7 +127,7 @@ export default function FleetGpsHub({ employee, revision }) {
     setErr("");
     try {
       await api("integrations/wheelseye/config", cfgForm);
-      setMsg("WheelsEye integration settings saved.");
+      setMsg("WheelsEye integration and geofence settings saved.");
       await load();
     } catch (e) {
       setErr(e.message);
@@ -181,6 +232,13 @@ export default function FleetGpsHub({ employee, revision }) {
   const vehicles = status?.vehicles || [];
   const logs = status?.logs || [];
 
+  const tokenLabel = cfg?.tokenConfigured
+    ? `Configured (${cfg.tokenSource === "env" ? "env" : "UI encrypted"} ${cfg.tokenMasked})`
+    : "Not configured";
+  const webhookLabel = cfg?.webhookConfigured
+    ? `Configured (${cfg.webhookSource === "env" ? "env" : "UI encrypted"} ${cfg.webhookMasked})`
+    : "Not set";
+
   return (
     <section id="fleet-gps-hub">
       <div className="heading">
@@ -188,10 +246,21 @@ export default function FleetGpsHub({ employee, revision }) {
           <p className="eyebrow">OWNER / ADMIN TELEMETRY</p>
           <h1>Fleet &amp; WheelsEye GPS</h1>
           <p className="muted">
-            Configure WheelsEye (Wheels On Eyes) integration, geofence hub checkpoints, and vehicle route tracking.
+            Configure WheelsEye (Wheels On Eyes) integration, encrypted credentials, hub geofence, and live tracking directly from the UI.
           </p>
         </div>
         <div className="wb-head-actions">
+          {cfg && (
+            <button
+              id="wheelseye-toggle"
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={toggleIntegration}
+            >
+              {cfg.enabled ? "Disable Integration" : "Enable Integration"}
+            </button>
+          )}
           <button
             type="button"
             className="secondary"
@@ -223,19 +292,27 @@ export default function FleetGpsHub({ employee, revision }) {
             </span>
           </span>
           <span>
-            <strong>API Token:</strong>{" "}
-            {cfg.tokenConfigured ? "Configured (env)" : "Missing TIMEX_WHEELSEYE_API_TOKEN"}
+            <strong>API Token:</strong> {tokenLabel}
           </span>
           <span>
-            <strong>Webhook:</strong>{" "}
-            {cfg.webhookConfigured ? "Configured" : "Not set"}
+            <strong>Webhook:</strong> {webhookLabel}
           </span>
           <span>
             <strong>Hub Geofence:</strong> {cfg.geofence_hub_name} ({cfg.geofence_radius_m} m)
           </span>
           <span>
-            <strong>Last Sync:</strong> {cfg.last_sync_status}
+            <strong>Last Sync:</strong>{" "}
+            {cfg.last_sync_at ? `${cfg.last_sync_status} · ${cfg.last_sync_at.slice(0, 19).replace("T", " ")}` : cfg.last_sync_status}
           </span>
+          {(!cfg.tokenConfigured || !cfg.webhookConfigured || !cfg.enabled) && tab !== "settings" && (
+            <button
+              type="button"
+              className="secondary small-button"
+              onClick={() => setTab("settings")}
+            >
+              Configure Setup
+            </button>
+          )}
         </div>
       )}
 
@@ -402,10 +479,139 @@ export default function FleetGpsHub({ employee, revision }) {
       {tab === "settings" && (
         <div className="wb-stack">
           <section className="panel">
-            <h2>WheelsEye API Configuration</h2>
+            <h2>Credentials &amp; Webhook Secret (Encrypted in DB)</h2>
             <p className="muted">
-              API secrets are read exclusively from server environment variables (<code>TIMEX_WHEELSEYE_API_TOKEN</code> and <code>TIMEX_WHEELSEYE_WEBHOOK_TOKEN</code>) and never stored in browser state.
+              Tokens entered here are encrypted at rest with AES-256-GCM and are write-only (never displayed again after saving). Environment variables override UI-saved tokens if present.
             </p>
+
+            <div className="form-grid" style={{ marginTop: 14 }}>
+              <label>
+                WheelsEye API Token ({tokenLabel})
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={cfg?.tokenConfigured ? "Enter new token to replace" : "Paste WheelsEye API token"}
+                  value={apiTokenInput}
+                  onChange={(e) => setApiTokenInput(e.target.value)}
+                />
+              </label>
+              <div className="form-actions wb-head-actions">
+                <button
+                  id="save-wheelseye-api-token"
+                  type="button"
+                  className="primary"
+                  disabled={busy || !apiTokenInput.trim()}
+                  onClick={() =>
+                    updateCredentials({ apiToken: apiTokenInput }, "WheelsEye API token encrypted & saved.")
+                  }
+                >
+                  Save API Token
+                </button>
+                {cfg?.tokenSource === "ui" && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      updateCredentials({ clearApiToken: true }, "UI-stored API token cleared.")
+                    }
+                  >
+                    Clear API Token
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <hr className="wb-divider" />
+
+            <div className="form-grid">
+              <label>
+                Webhook Secret Token ({webhookLabel})
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="Min 16 characters, or click Generate"
+                  value={webhookTokenInput}
+                  onChange={(e) => setWebhookTokenInput(e.target.value)}
+                />
+              </label>
+              <div className="form-actions wb-head-actions">
+                <button
+                  id="save-wheelseye-webhook-token"
+                  type="button"
+                  className="primary"
+                  disabled={busy || webhookTokenInput.trim().length < 16}
+                  onClick={() =>
+                    updateCredentials(
+                      { webhookToken: webhookTokenInput },
+                      "Webhook secret encrypted & saved.",
+                    )
+                  }
+                >
+                  Save Webhook Secret
+                </button>
+                <button
+                  id="generate-wheelseye-webhook-token"
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    updateCredentials(
+                      { generateWebhookToken: true },
+                      "Generated new Webhook secret. Copy it now — it will not be shown again.",
+                    )
+                  }
+                >
+                  Generate Secret
+                </button>
+                {cfg?.webhookSource === "ui" && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      updateCredentials({ clearWebhookToken: true }, "UI-stored webhook secret cleared.")
+                    }
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {generatedHook && (
+              <div className="notice" role="status" style={{ marginTop: 12 }}>
+                <strong>New Webhook Secret (shown once):</strong>{" "}
+                <code>{generatedHook}</code>{" "}
+                <button
+                  type="button"
+                  className="secondary small-button"
+                  onClick={() => copyText(generatedHook, "Webhook secret")}
+                >
+                  Copy
+                </button>
+              </div>
+            )}
+
+            {cfg?.webhookUrl && (
+              <p className="muted" style={{ marginTop: 12 }}>
+                <strong>Webhook Endpoint URL:</strong> <code>{cfg.webhookUrl}</code>{" "}
+                <button
+                  type="button"
+                  className="secondary small-button"
+                  onClick={() => copyText(cfg.webhookUrl, "Webhook URL")}
+                >
+                  Copy URL
+                </button>
+                <br />
+                Send header <code>X-WheelsEye-Token: &lt;secret&gt;</code> or{" "}
+                <code>Authorization: Bearer &lt;secret&gt;</code>.
+              </p>
+            )}
+          </section>
+
+          <section className="panel">
+            <h2>Hub Geofence &amp; WheelsEye API Configuration</h2>
             <form className="form-grid" onSubmit={saveConfig}>
               <label className="wb-check">
                 <input

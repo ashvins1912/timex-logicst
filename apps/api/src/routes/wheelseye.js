@@ -1,7 +1,66 @@
-import { timingSafeEqual } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { securityAudit } from "./security.js";
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+
+const ENC_PREFIX = "enc:v1:";
+
+function deriveKey(secretInput) {
+  const material =
+    secretInput ||
+    process.env.TIMEX_WHEELSEYE_KEY ||
+    process.env.TIMEX_OTP_SECRET ||
+    process.env.TIMEX_BACKUP_KEY ||
+    "timex-dev-only-wheelseye-key";
+  return createHash("sha256").update("timex-wheelseye-v1:" + material).digest();
+}
+
+export function encryptSecret(plaintext, secretInput) {
+  const value = String(plaintext ?? "").trim();
+  if (!value) return "";
+  const key = deriveKey(secretInput);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const ct = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${ct.toString("base64")}`;
+}
+
+export function decryptSecret(stored, secretInput) {
+  if (typeof stored !== "string" || !stored.startsWith(ENC_PREFIX)) return "";
+  try {
+    const parts = stored.slice(ENC_PREFIX.length).split(":");
+    if (parts.length !== 3) return "";
+    const [ivB64, tagB64, ctB64] = parts;
+    const key = deriveKey(secretInput);
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      key,
+      Buffer.from(ivB64, "base64"),
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+    const pt = Buffer.concat([
+      decipher.update(Buffer.from(ctB64, "base64")),
+      decipher.final(),
+    ]);
+    return pt.toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+function maskSecret(val) {
+  const s = String(val ?? "").trim();
+  if (!s) return "";
+  if (s.length <= 4) return "••••";
+  return "••••" + s.slice(-4);
+}
 
 export function haversineMeters(lat1, lng1, lat2, lng2) {
   const R = 6371000;
@@ -67,8 +126,54 @@ function getConfig(db) {
       last_sync_at: "",
       last_sync_status: "never",
       last_sync_message: "",
+      api_token_enc: "",
+      webhook_token_enc: "",
     }
   );
+}
+
+function sanitizeConfigForClient(cfg, secretKey, publicOrigin) {
+  const envApi = process.env.TIMEX_WHEELSEYE_API_TOKEN?.trim() || "";
+  const uiApi = envApi ? "" : decryptSecret(cfg.api_token_enc, secretKey);
+  const envHook = process.env.TIMEX_WHEELSEYE_WEBHOOK_TOKEN?.trim() || "";
+  const uiHook = envHook ? "" : decryptSecret(cfg.webhook_token_enc, secretKey);
+
+  const apiVal = envApi || uiApi;
+  const hookVal = envHook || uiHook;
+  const origin =
+    publicOrigin || process.env.TIMEX_PUBLIC_ORIGIN || "";
+
+  const out = { ...cfg };
+  delete out.api_token_enc;
+  delete out.webhook_token_enc;
+
+  return {
+    ...out,
+    enabled: Boolean(cfg.enabled),
+    auto_checkpoint: Boolean(cfg.auto_checkpoint),
+    tokenConfigured: Boolean(apiVal),
+    tokenSource: envApi ? "env" : uiApi ? "ui" : "none",
+    tokenMasked: apiVal ? maskSecret(apiVal) : "",
+    webhookConfigured: Boolean(hookVal && hookVal.length >= 16),
+    webhookSource: envHook ? "env" : uiHook ? "ui" : "none",
+    webhookMasked: hookVal ? maskSecret(hookVal) : "",
+    webhookUrl: origin
+      ? origin.replace(/\/+$/, "") + "/api/integrations/wheelseye/webhook"
+      : "/api/integrations/wheelseye/webhook",
+  };
+}
+
+function resolveApiToken(cfg, secretKey) {
+  const envApi = process.env.TIMEX_WHEELSEYE_API_TOKEN?.trim();
+  if (envApi) return envApi;
+  return decryptSecret(cfg.api_token_enc, secretKey);
+}
+
+function resolveWebhookToken(cfg, secretKey) {
+  const envHook = process.env.TIMEX_WHEELSEYE_WEBHOOK_TOKEN?.trim();
+  if (envHook && envHook.length >= 16) return envHook;
+  const uiHook = decryptSecret(cfg.webhook_token_enc, secretKey);
+  return uiHook && uiHook.length >= 16 ? uiHook : "";
 }
 
 function requireAdminOrOwner(employee) {
@@ -77,17 +182,9 @@ function requireAdminOrOwner(employee) {
   }
 }
 
-function tokenConfigured() {
-  return Boolean(process.env.TIMEX_WHEELSEYE_API_TOKEN?.trim());
-}
-
-function webhookConfigured() {
-  return Boolean(process.env.TIMEX_WHEELSEYE_WEBHOOK_TOKEN?.trim()?.length >= 16);
-}
-
-function verifyWebhookAuth(req) {
-  const expected = process.env.TIMEX_WHEELSEYE_WEBHOOK_TOKEN?.trim();
-  if (!expected || expected.length < 16) {
+function verifyWebhookAuth(req, cfg, secretKey) {
+  const expected = resolveWebhookToken(cfg, secretKey);
+  if (!expected) {
     throw fail(503, "WheelsEye webhook token is not configured.");
   }
   const auth = req.headers.authorization || "";
@@ -107,7 +204,15 @@ function logSync(db, triggerType, actorId, status, vehiclesUpdated, checkpointsA
   db.prepare(
     `INSERT INTO wheelseye_sync_log(trigger_type, actor_id, status, vehicles_updated, checkpoints_added, message, occurred_at)
      VALUES(?,?,?,?,?,?,?)`,
-  ).run(triggerType, actorId || null, status, vehiclesUpdated, checkpointsAdded, String(message || "").slice(0, 500), now);
+  ).run(
+    triggerType,
+    actorId || null,
+    status,
+    vehiclesUpdated,
+    checkpointsAdded,
+    String(message || "").slice(0, 500),
+    now,
+  );
   db.prepare(
     `UPDATE wheelseye_config SET last_sync_at=?, last_sync_status=?, last_sync_message=? WHERE id=1`,
   ).run(now, status, String(message || "").slice(0, 500));
@@ -222,9 +327,9 @@ function upsertTelemetry(db, cfg, item, source, actorId = null) {
   return { updated: true, checkpointAdded };
 }
 
-export async function wheelseyeWebhookRoute(db, req, payload) {
-  verifyWebhookAuth(req);
+export async function wheelseyeWebhookRoute(db, req, payload, { secretKey } = {}) {
   const cfg = getConfig(db);
+  verifyWebhookAuth(req, cfg, secretKey);
   const items = Array.isArray(payload?.vehicles)
     ? payload.vehicles
     : Array.isArray(payload?.data?.list)
@@ -253,13 +358,22 @@ export async function wheelseyeWebhookRoute(db, req, payload) {
   return { ok: true, vehiclesUpdated: updated, checkpointsAdded: checkpoints };
 }
 
-export async function wheelseyeRoutes(db, employee, method, path, url, payload, fetchFn = fetch) {
+export async function wheelseyeRoutes(
+  db,
+  employee,
+  method,
+  path,
+  url,
+  payload,
+  fetchFn = fetch,
+  { secretKey, publicOrigin } = {},
+) {
   if (!path.startsWith("/api/integrations/wheelseye")) return undefined;
   requireAdminOrOwner(employee);
 
   const cfg = getConfig(db);
 
-  // Status & live fleet snapshot
+  // Status & live fleet snapshot (secrets never returned)
   if (method === "GET" && path === "/api/integrations/wheelseye/status") {
     const vehicles = db
       .prepare(
@@ -284,32 +398,122 @@ export async function wheelseyeRoutes(db, employee, method, path, url, payload, 
       .prepare("SELECT * FROM wheelseye_sync_log ORDER BY id DESC LIMIT 15")
       .all();
     return {
-      config: {
-        ...cfg,
-        enabled: Boolean(cfg.enabled),
-        auto_checkpoint: Boolean(cfg.auto_checkpoint),
-        tokenConfigured: tokenConfigured(),
-        webhookConfigured: webhookConfigured(),
-      },
+      config: sanitizeConfigForClient(cfg, secretKey, publicOrigin),
       vehicles,
       checkpointsCount,
       logs,
     };
   }
 
-  // Save config (Owner/Admin)
+  // Instant enable / disable toggle
+  if (method === "POST" && path === "/api/integrations/wheelseye/toggle") {
+    const enabled = payload?.enabled ? 1 : 0;
+    const now = new Date().toISOString();
+    db.prepare("UPDATE wheelseye_config SET enabled=?, updated_by=?, updated_at=? WHERE id=1").run(
+      enabled,
+      employee.id,
+      now,
+    );
+    securityAudit(db, employee.id, enabled ? "wheelseye_enabled" : "wheelseye_disabled", "wheelseye");
+    return {
+      ok: true,
+      enabled: Boolean(enabled),
+      config: sanitizeConfigForClient(getConfig(db), secretKey, publicOrigin),
+    };
+  }
+
+  // Dedicated write-only encrypted credentials management from UI
+  if (method === "POST" && path === "/api/integrations/wheelseye/credentials") {
+    const now = new Date().toISOString();
+    let generatedWebhookToken = null;
+    const actions = [];
+
+    if (payload?.clearApiToken === true) {
+      db.prepare("UPDATE wheelseye_config SET api_token_enc='', updated_by=?, updated_at=? WHERE id=1").run(
+        employee.id,
+        now,
+      );
+      actions.push("api_token_cleared");
+    } else if (typeof payload?.apiToken === "string" && payload.apiToken.trim()) {
+      const token = payload.apiToken.trim();
+      if (token.length < 6 || token.length > 1024) {
+        throw fail(400, "API token must be between 6 and 1024 characters.");
+      }
+      db.prepare("UPDATE wheelseye_config SET api_token_enc=?, updated_by=?, updated_at=? WHERE id=1").run(
+        encryptSecret(token, secretKey),
+        employee.id,
+        now,
+      );
+      actions.push("api_token_saved");
+    }
+
+    if (payload?.clearWebhookToken === true) {
+      db.prepare("UPDATE wheelseye_config SET webhook_token_enc='', updated_by=?, updated_at=? WHERE id=1").run(
+        employee.id,
+        now,
+      );
+      actions.push("webhook_token_cleared");
+    } else if (payload?.generateWebhookToken === true) {
+      generatedWebhookToken = randomBytes(24).toString("hex");
+      db.prepare("UPDATE wheelseye_config SET webhook_token_enc=?, updated_by=?, updated_at=? WHERE id=1").run(
+        encryptSecret(generatedWebhookToken, secretKey),
+        employee.id,
+        now,
+      );
+      actions.push("webhook_token_generated");
+    } else if (typeof payload?.webhookToken === "string" && payload.webhookToken.trim()) {
+      const wh = payload.webhookToken.trim();
+      if (wh.length < 16 || wh.length > 512) {
+        throw fail(400, "Webhook secret token must be at least 16 characters.");
+      }
+      db.prepare("UPDATE wheelseye_config SET webhook_token_enc=?, updated_by=?, updated_at=? WHERE id=1").run(
+        encryptSecret(wh, secretKey),
+        employee.id,
+        now,
+      );
+      actions.push("webhook_token_saved");
+    }
+
+    if (!actions.length) {
+      throw fail(400, "Enter an API token, webhook token, generate, or clear action.");
+    }
+    securityAudit(db, employee.id, "wheelseye_credentials", actions.join(","));
+    return {
+      ok: true,
+      actions,
+      ...(generatedWebhookToken ? { generatedWebhookToken } : {}),
+      config: sanitizeConfigForClient(getConfig(db), secretKey, publicOrigin),
+    };
+  }
+
+  // Save config (Owner/Admin) — also supports updating geofence, URL, auth mode & optional tokens
   if (method === "POST" && path === "/api/integrations/wheelseye/config") {
     const enabled = payload.enabled ? 1 : 0;
     const baseUrl = safeHttpsBase(payload.apiBaseUrl || cfg.api_base_url);
     const authMode = payload.authMode === "bearer" ? "bearer" : "query";
-    const pollMinutes = Math.max(1, Math.min(1440, Math.trunc(Number(payload.pollIntervalMinutes) || 5)));
-    const hubName = String(payload.geofenceHubName || cfg.geofence_hub_name).trim().slice(0, 120);
+    const pollMinutes = Math.max(
+      1,
+      Math.min(1440, Math.trunc(Number(payload.pollIntervalMinutes) || 5)),
+    );
+    const hubName = String(payload.geofenceHubName || cfg.geofence_hub_name)
+      .trim()
+      .slice(0, 120);
     const lat = Number(payload.geofenceLat ?? cfg.geofence_lat);
     const lng = Number(payload.geofenceLng ?? cfg.geofence_lng);
-    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+    if (
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90 ||
+      !Number.isFinite(lng) ||
+      lng < -180 ||
+      lng > 180
+    ) {
       throw fail(400, "Valid geofence latitude and longitude are required.");
     }
-    const radius = Math.max(25, Math.min(50000, Math.trunc(Number(payload.geofenceRadiusM) || 100)));
+    const radius = Math.max(
+      25,
+      Math.min(50000, Math.trunc(Number(payload.geofenceRadiusM) || 100)),
+    );
     const autoCp = payload.autoCheckpoint === false ? 0 : 1;
     const now = new Date().toISOString();
 
@@ -320,8 +524,31 @@ export async function wheelseyeRoutes(db, employee, method, path, url, payload, 
          auto_checkpoint=?, updated_by=?, updated_at=?
        WHERE id=1`,
     ).run(enabled, baseUrl, authMode, pollMinutes, hubName, lat, lng, radius, autoCp, employee.id, now);
+
+    if (typeof payload.apiToken === "string" && payload.apiToken.trim()) {
+      const token = payload.apiToken.trim();
+      if (token.length < 6 || token.length > 1024) {
+        throw fail(400, "API token must be between 6 and 1024 characters.");
+      }
+      db.prepare("UPDATE wheelseye_config SET api_token_enc=? WHERE id=1").run(
+        encryptSecret(token, secretKey),
+      );
+    }
+    if (typeof payload.webhookToken === "string" && payload.webhookToken.trim()) {
+      const wh = payload.webhookToken.trim();
+      if (wh.length < 16 || wh.length > 512) {
+        throw fail(400, "Webhook secret token must be at least 16 characters.");
+      }
+      db.prepare("UPDATE wheelseye_config SET webhook_token_enc=? WHERE id=1").run(
+        encryptSecret(wh, secretKey),
+      );
+    }
+
     securityAudit(db, employee.id, "wheelseye_config_updated", hubName);
-    return { ok: true, config: getConfig(db) };
+    return {
+      ok: true,
+      config: sanitizeConfigForClient(getConfig(db), secretKey, publicOrigin),
+    };
   }
 
   // Register or update a tracked vehicle mapping
@@ -342,16 +569,25 @@ export async function wheelseyeRoutes(db, employee, method, path, url, payload, 
          device_id=excluded.device_id, device_type=excluded.device_type,
          route=excluded.route, vehicle_id=COALESCE(excluded.vehicle_id, wheelseye_vehicles.vehicle_id),
          active=excluded.active`,
-    ).run(vehicleNo, deviceId, deviceType, route, linked?.id ?? null, active, new Date().toISOString());
+    ).run(
+      vehicleNo,
+      deviceId,
+      deviceType,
+      route,
+      linked?.id ?? null,
+      active,
+      new Date().toISOString(),
+    );
     securityAudit(db, employee.id, "wheelseye_vehicle_saved", vehicleNo);
     return { ok: true, vehicleNo };
   }
 
-  // Live API Sync from WheelsEye
+  // Live API Sync from WheelsEye (supports both env and UI-encrypted token)
   if (method === "POST" && path === "/api/integrations/wheelseye/sync") {
-    if (!tokenConfigured()) {
+    const token = resolveApiToken(cfg, secretKey);
+    if (!token) {
       const msg =
-        "TIMEX_WHEELSEYE_API_TOKEN is not configured in server environment. Use workbook/JSON import or set the token to enable live sync.";
+        "No WheelsEye API token configured yet. Open Integration Settings → Credentials to add your API token securely.";
       logSync(db, "manual", employee.id, "unconfigured", 0, 0, msg);
       return {
         ok: false,
@@ -361,10 +597,8 @@ export async function wheelseyeRoutes(db, employee, method, path, url, payload, 
         checkpointsAdded: 0,
       };
     }
-    const token = process.env.TIMEX_WHEELSEYE_API_TOKEN.trim();
-    const targetUrl = new URL(
-      cfg.api_base_url + "/currentLoc",
-    );
+
+    const targetUrl = new URL(cfg.api_base_url + "/currentLoc");
     const headers = { Accept: "application/json" };
     if (cfg.auth_mode === "bearer") {
       headers.Authorization = `Bearer ${token}`;
@@ -422,7 +656,12 @@ export async function wheelseyeRoutes(db, employee, method, path, url, payload, 
       db.exec("ROLLBACK");
       throw e;
     }
-    return { ok: true, status: "success", vehiclesUpdated: updated, checkpointsAdded: checkpoints };
+    return {
+      ok: true,
+      status: "success",
+      vehiclesUpdated: updated,
+      checkpointsAdded: checkpoints,
+    };
   }
 
   // Import telemetry JSON snapshot manually
@@ -495,7 +734,9 @@ export async function wheelseyeRoutes(db, employee, method, path, url, payload, 
       )
       .all();
     const wbCpRows = db
-      .prepare("SELECT data_json FROM workbook_rows WHERE sheet_name='WDN Shahdol Checkpoints' ORDER BY row_index")
+      .prepare(
+        "SELECT data_json FROM workbook_rows WHERE sheet_name='WDN Shahdol Checkpoints' ORDER BY row_index",
+      )
       .all();
 
     let updated = 0;
@@ -523,7 +764,6 @@ export async function wheelseyeRoutes(db, employee, method, path, url, payload, 
         if (res.updated) updated++;
         if (res.checkpointAdded) checkpoints++;
       }
-      // Import WDN Shahdol Checkpoints idempotently
       for (const row of wbCpRows) {
         const d = JSON.parse(row.data_json || "{}");
         const bDate = String(d["Booking Date"] || "").slice(0, 32);

@@ -799,6 +799,19 @@ export function openDb(path = process.env.TIMEX_DB || 'data/timex.sqlite') {
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   }
+  if(db.prepare('PRAGMA user_version').get().user_version<32){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      if(db.prepare('PRAGMA user_version').get().user_version<32){
+        const cols=new Set(db.prepare('PRAGMA table_info(wheelseye_config)').all().map(c=>c.name));
+        if(!cols.has('api_token_enc'))db.exec("ALTER TABLE wheelseye_config ADD COLUMN api_token_enc TEXT NOT NULL DEFAULT ''");
+        if(!cols.has('webhook_token_enc'))db.exec("ALTER TABLE wheelseye_config ADD COLUMN webhook_token_enc TEXT NOT NULL DEFAULT ''");
+        db.exec('PRAGMA user_version=32;');
+      }
+      if(db.prepare('PRAGMA foreign_key_check').all().length)throw Error('Invalid references');
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');db.close();throw error;}
+  }
   return db;
 }
 export function hashPassword(password) {
