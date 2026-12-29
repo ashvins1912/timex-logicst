@@ -4,13 +4,32 @@ import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {openDb,hashPassword} from '../db.js';
 import {makeServer} from '../server.js';
+import {postgres} from '../cloud/postgres.js';
 
 test('selected location permissions isolate bookings, inbound deliveries, prints and direct endpoints; owner changes revoke sessions',async t=>{
- const db=openDb(':memory:'),password='TestStrongPassword123';
- assert.equal(db.prepare('PRAGMA user_version').get().user_version,28);
- db.exec(`INSERT INTO branches(id,code,name) VALUES(1,'HUB','Hub'),(2,'OTHER','Other'),(3,'THIRD','Third');
+ const pg=process.env.TIMEX_TEST_POSTGRES==='1';
+ if(pg&&(
+  process.env.TIMEX_DISPOSABLE_DB!=='yes'||process.env.VERCEL||
+  !['localhost','127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname)
+ ))throw Error('Location regression requires disposable localhost PostgreSQL');
+ const db=pg?postgres():openDb(':memory:'),password='TestStrongPassword123';
+ if(pg){
+  assert.equal(db.prepare('SELECT version FROM timex_meta').get().version,28);
+  // Reject an already-seeded database before writing any fixture data.
+  for(const table of ['employees','branches','parties','vehicles','consignments','manifests']){
+   assert.equal(Number(db.prepare('SELECT COUNT(*) count FROM '+table).get().count),0,'Expected a fresh migrated database: '+table);
+  }
+ }else assert.equal(db.prepare('PRAGMA user_version').get().user_version,28);
+ const seed=`INSERT INTO branches(id,code,name) VALUES(1,'HUB','Hub'),(2,'OTHER','Other'),(3,'THIRD','Third');
  INSERT INTO parties(id,branch_id,code,name,city) VALUES(1,1,'A','Test A','Hub'),(2,1,'B','Test B','Hub'),(3,2,'A','Test C','Other'),(4,2,'B','Test D','Other');
- INSERT INTO vehicles(id,branch_id,registration,vehicle_type,capacity_grams) VALUES(1,2,'TEST VEHICLE','Truck',1000000),(2,1,'TEST VEHICLE 2','Truck',1000000),(3,1,'TEST VEHICLE 3','Truck',1000000);`);
+ INSERT INTO vehicles(id,branch_id,registration,vehicle_type,capacity_grams) VALUES(1,2,'TEST VEHICLE','Truck',1000000),(2,1,'TEST VEHICLE 2','Truck',1000000),(3,1,'TEST VEHICLE 3','Truck',1000000);`;
+ if(pg){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const statement of seed.split(';').map(s=>s.trim()).filter(Boolean))db.prepare(statement).run();
+   db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+ }else db.exec(seed);
  const insert=db.prepare('INSERT INTO employees(id,name,password_hash,otp_destination,role,branch_id) VALUES(?,?,?,?,?,?)'),hash=hashPassword(password);
  for(const [id,role,branch] of [['OWNER','owner',null],['MGR','admin',1],['STAFF','staff',1],['PEER','staff',1],['ORIGIN','admin',2],['REMOTE','staff',3]])insert.run(id,id,hash,id.toLowerCase()+'@example.com',role,branch);
  let otp;const server=makeServer({db,deliverOtp:async(_,code)=>{otp=code;}});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
@@ -148,5 +167,22 @@ test('selected location permissions isolate bookings, inbound deliveries, prints
  assert.equal((await req('tracking/'+otherInbound.bilty_no,undefined,limitedManager)).data.shipment.status,'Delivered');
  assert.equal(sum((await rep('deliveries',limitedManager)).data.rows,'bilties'),1);
  const mgrActivity=await rep('employees',limitedManager);assert.equal(mgrActivity.status,200);assert.ok(mgrActivity.data.rows.every(r=>r.employee.startsWith('MGR')));
- assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+ if(pg){
+  assert.equal(db.prepare("SELECT conname FROM pg_constraint WHERE contype='f' AND NOT convalidated").all().length,0);
+  // Trusted local PostgreSQL operator may update the existing owner's contact
+  // only with the current password; failure leaves sessions and contact intact.
+  const cli=(pw)=>spawnSync(process.execPath,['configure-owner-otp.js','--postgres'],{
+   cwd:new URL('..',import.meta.url),
+   env:{...process.env,TIMEX_OWNER_ID:'OWNER',TIMEX_OWNER_PASSWORD:pw,TIMEX_OWNER_OTP_DESTINATION:'updated@example.invalid',TIMEX_OWNER_OTP_SECONDARY:''},
+   encoding:'utf8',timeout:30000
+  });
+  assert.equal(cli('incorrect-password').status,1);
+  assert.equal(db.prepare("SELECT otp_destination FROM employees WHERE id='OWNER'").get().otp_destination,'owner@example.com');
+  assert.equal((await req('me',undefined,owner)).status,200);
+  assert.equal(cli(password).status,0);
+  assert.equal(db.prepare("SELECT otp_destination FROM employees WHERE id='OWNER'").get().otp_destination,'updated@example.invalid');
+  assert.equal((await req('me',undefined,owner)).status,401);
+  assert.ok(db.prepare("SELECT id FROM security_audit WHERE action='owner_otp_contacts_updated'").get());
+ }
+ else assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
 });

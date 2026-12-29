@@ -11,6 +11,7 @@
     "test": "node --test",
     "create-owner": "node create-owner.js",
     "configure-owner-otp": "node configure-owner-otp.js",
+    "db:owner:otp": "node configure-owner-otp.js --postgres",
     "prepare-deployment": "node deploy/prepare-config.mjs",
     "backup": "node backup-cli.js create",
     "restore": "node backup-cli.js restore",
@@ -22,7 +23,8 @@
     "db:owner": "node create-owner.js --postgres",
     "db:export": "node cloud/export.js",
     "db:usage": "node cloud/usage.js",
-    "test:postgres": "node cloud/pg-smoke.mjs"
+    "test:postgres": "node cloud/pg-smoke.mjs",
+    "test:postgres:location": "node cloud/pg-location-smoke.mjs"
   },
   "dependencies": {
     "pg": "^8.23.1",

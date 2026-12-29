@@ -23,7 +23,7 @@ function wholeManifestAccess(db,a,m){
  if(!restricted(a))return true;
  if(a.branch_id!==m.origin_branch_id)return false;
  const scoped=outgoingPredicate(a,'i.destination');
- return !db.prepare(`SELECT 1 FROM manifest_items i LEFT JOIN booking_details d ON d.consignment_id=i.consignment_id WHERE i.manifest_id=? AND NOT COALESCE((${scoped.sql}),0) LIMIT 1`).get(m.id,...scoped.args);
+ return !db.prepare(`SELECT 1 FROM manifest_items i LEFT JOIN booking_details d ON d.consignment_id=i.consignment_id WHERE i.manifest_id=? AND NOT COALESCE((${scoped.sql}),FALSE) LIMIT 1`).get(m.id,...scoped.args);
 }
 function safeManifest(a,m){
  if(!restricted(a))return withBusinessDate(m);
