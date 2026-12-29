@@ -355,3 +355,97 @@ test("workbook API enforces auth, owner-only rates/CREDIT privacy, accountant bl
   ).json();
   assert.ok(delRep.rows.length >= 1);
 });
+
+test("POST /api/workbook/sync-all resolves staff, attendance, shifts, salary, payroll, deposits, vehicles, and vendors idempotently", async (t) => {
+  const db = openDb(":memory:");
+  const bundle = structuredClone(SAMPLE_BUNDLE);
+  bundle.sheetsMeta.push(
+    { name: "Manager Staff List", index: 34, state: "visible", isRender: false, headers: ["Staff Name", "Location", "Position"], rowCount: 3 },
+    { name: "Staff Basic Payment", index: 38, state: "visible", isRender: false, headers: ["Staff Name", "Location", "Position", "Basic Payment"], rowCount: 1 },
+    { name: "Staff Monthly Payment", index: 39, state: "visible", isRender: false, headers: ["Payment ID", "Month", "Staff Name", "Location", "Position", "Basic Payment", "Working Days", "Present Days", "Leave Days", "Paid Days", "Per Day Payment", "Payment"], rowCount: 1 },
+    { name: "Staff Payment Adjusted", index: 41, state: "visible", isRender: false, headers: ["Payment ID", "Month", "Staff Name", "Total Payment", "Advance Debit"], rowCount: 1 },
+    { name: "Staff Cash Deposits", index: 28, state: "visible", isRender: false, headers: ["Deposit ID", "Hisaab Date", "Staff Email", "Total Cash", "Pay", "Pay Person", "Saved At", "Payment Date", "Pay Cash", "Pay UPI"], rowCount: 1 },
+  );
+  bundle.sheets["Manager Staff List"] = [
+    { "Staff Name": "RICKY", Location: "JABALPUR", Position: "HELPER" },
+    { "Staff Name": "MANOJ", Location: "SHAHDOL", Position: "DRIVER" },
+    { "Staff Name": "AJAY VENDOR", Location: "JABALPUR", Position: "VENDER" },
+  ];
+  bundle.sheets["Staff Basic Payment"] = [
+    { "Staff Name": "RICKY", Location: "JABALPUR", Position: "HELPER", "Basic Payment": "6000" },
+  ];
+  bundle.sheets["Staff Monthly Payment"] = [
+    { "Payment ID": "2026-12|RICKY", Month: "2026-12-01", "Staff Name": "RICKY", Location: "JABALPUR", Position: "HELPER", "Basic Payment": "6000", "Working Days": "27", "Present Days": "20", "Leave Days": "2", "Paid Days": "22", Payment: "4888.89" },
+  ];
+  bundle.sheets["Staff Payment Adjusted"] = [
+    { "Payment ID": "2026-12|RICKY", Month: "2026-12-01", "Staff Name": "RICKY", "Advance Debit": "500", "Total Payment": "4388.89" },
+  ];
+  bundle.sheets["Manager Staff Attendance"] = [
+    { "Attendance ID": "ATT-1", Date: "2026-12-01", "Staff Name": "RICKY", "Attendance Status": "Present", Route: "", "Opening Time": "09:30 AM", "Closing Time": "", Remark: "On time" },
+    { "Attendance ID": "ATT-2", Date: "2026-12-02", "Staff Name": "RICKY", "Attendance Status": "", Route: "", "Opening Time": "", "Closing Time": "", Remark: "" },
+    { "Attendance ID": "ATT-3", Date: "2026-12-01", "Staff Name": "MANOJ", "Attendance Status": "Present", Route: "WDN Route", "Opening Time": "08:00 AM", "Closing Time": "07:15 PM", Remark: "" },
+  ];
+  bundle.sheets["Staff Cash Deposits"] = [
+    { "Deposit ID": "DEP-1", "Hisaab Date": "2026-12-18", "Payment Date": "2026-12-18", "Staff Email": "ricky@example.invalid", "Total Cash": "1000", Pay: "1000", "Pay Cash": "600", "Pay UPI": "400", "Pay Person": "WASIM KHAN", "Saved At": "2026-12-18T18:00:00" },
+  ];
+  bundle.sheets["Vehicle GPS"] = [
+    { "Vehicle No": "MP18AA1111", Route: "WDN Route", "Last Known Location": "Shahdol Hub", "Speed kmph": "42", "GPS Status": "Moving", "GPS Updated IST": "2026-12-20 10:00" },
+  ];
+
+  presetWorkbookOnce(db, bundle, { appliedBy: "test-seed" });
+  const branchId = db.prepare("SELECT id FROM branches WHERE name='Shahdol'").get().id;
+  const pwd = "StrongTestPassword!123";
+  db.prepare("INSERT INTO employees(id,name,password_hash,otp_destination,role,branch_id,active) VALUES('OWN-SYNC','Owner',?,'ownsync@example.invalid','owner',?,1)").run(hashPassword(pwd), branchId);
+  db.prepare("INSERT INTO employees(id,name,password_hash,otp_destination,role,branch_id,active) VALUES('STF-SYNC','Staff',?,'stfsync@example.invalid','staff',?,1)").run(hashPassword(pwd), branchId);
+
+  const otpMap = new Map();
+  const server = makeServer({
+    db,
+    secure: false,
+    otpSecret: "b".repeat(48),
+    deliverOtp: async (dest, code) => { otpMap.set(dest, code); return { accepted: true }; },
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = "http://127.0.0.1:" + server.address().port;
+
+  const signIn = async (id, dest) => {
+    const l = await (await fetch(base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ employeeId: id, password: pwd }) })).json();
+    const v = await fetch(base + "/api/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ challenge: l.challenge, code: otpMap.get(dest) }) });
+    return v.headers.get("set-cookie").split(";")[0];
+  };
+
+  const ownerCookie = await signIn("OWN-SYNC", "ownsync@example.invalid");
+  const staffCookie = await signIn("STF-SYNC", "stfsync@example.invalid");
+
+  // Staff blocked from sync-all
+  const denied = await fetch(base + "/api/workbook/sync-all", { method: "POST", headers: { "Content-Type": "application/json", Cookie: staffCookie }, body: "{}" });
+  assert.equal(denied.status, 403);
+
+  // Owner runs full sync
+  const r1 = await (await fetch(base + "/api/workbook/sync-all", { method: "POST", headers: { "Content-Type": "application/json", Cookie: ownerCookie }, body: "{}" })).json();
+  assert.equal(r1.ok, true);
+  assert.equal(r1.employees.inserted, 2); // RICKY, MANOJ
+  assert.equal(r1.vendors.inserted, 1); // AJAY VENDOR
+  assert.equal(r1.attendance.inserted, 2); // ATT-1, ATT-3 (ATT-2 blank skipped)
+  assert.equal(r1.attendance.unmarkedSkipped, 1);
+  assert.equal(r1.attendance.shiftsInserted, 2);
+  assert.equal(r1.payroll.salaryInserted, 1);
+  assert.equal(r1.payroll.payrollInserted, 1);
+  assert.ok(r1.vehicles.gpsInserted >= 1);
+
+  // Second run is strictly idempotent
+  const r2 = await (await fetch(base + "/api/workbook/sync-all", { method: "POST", headers: { "Content-Type": "application/json", Cookie: ownerCookie }, body: "{}" })).json();
+  assert.equal(r2.employees.inserted, 0);
+  assert.equal(r2.attendance.inserted, 0);
+  assert.equal(r2.payroll.payrollInserted, 0);
+  assert.equal(r2.vehicles.gpsInserted, 0);
+
+  // Status reflects live counts
+  const status = await (await fetch(base + "/api/workbook/status", { headers: { Cookie: ownerCookie } })).json();
+  assert.equal(status.counts.coreEmployees, 4);
+  assert.equal(status.counts.coreAttendance, 2);
+  assert.equal(status.counts.corePayroll, 1);
+  assert.equal(status.counts.coreVendors, 1);
+  assert.ok(status.counts.coreWheelseyeVehicles >= 1);
+});

@@ -74,7 +74,7 @@ const mappings=[
   ["Staff Cash","workbook_cash_deposits","staff_deposits","Reconcile receipts and collector identities before posting"],
   ["Accounts","workbook_cash_deposits","account_vouchers","Approved balanced vouchers only; no synthetic accounting entries"],
   ["HR & salary","workbook_staff_attendance","hr_payroll","Approved payroll inputs required"],
-  ["Vendor Payment","workbook_routes","vendor_settlements","Contract and settlement evidence required"],
+  ["Vendor Payment","workbook_routes","delivery_vendors","Vendor master synced; contract and settlement evidence required"],
   ["Approvals","workbook_rows","booking_edits","Archive review only; do not recreate approvals"],
   ["Reports","workbook_bookings","consignments","Linked archive rows excluded from combined reports"]
 ];

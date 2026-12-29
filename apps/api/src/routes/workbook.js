@@ -1,6 +1,7 @@
 import {mappingStatus,reconcilePending} from "../../../../packages/db/src/seed/reconcile.js";
 import { getPresetStatus, presetWorkbookOnce } from "../../../../packages/db/src/seed/preset-once.js";
 import { syncPartiesFromWorkbook, syncCreditRatesFromWorkbook, countMissingBookingParties } from "../../../../packages/db/src/seed/sync-parties.js";
+import { syncAllWorkbookDomains } from "../../../../packages/db/src/seed/sync-workbook-all.js";
 
 const OWNER_ONLY_SHEETS = new Set([
   "Billing Detail Settings",
@@ -74,6 +75,14 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
       coreBranches: Number(db.prepare("SELECT COUNT(*) AS n FROM branches").get()?.n || 0),
       coreParties: Number(db.prepare("SELECT COUNT(*) AS n FROM parties").get()?.n || 0),
       coreVehicles: Number(db.prepare("SELECT COUNT(*) AS n FROM vehicles").get()?.n || 0),
+      coreEmployees: Number(db.prepare("SELECT COUNT(*) AS n FROM employees").get()?.n || 0),
+      coreAttendance: Number(db.prepare("SELECT COUNT(*) AS n FROM hr_attendance").get()?.n || 0),
+      coreSalary: Number(db.prepare("SELECT COUNT(*) AS n FROM hr_salary").get()?.n || 0),
+      corePayroll: Number(db.prepare("SELECT COUNT(*) AS n FROM hr_payroll").get()?.n || 0),
+      coreDeposits: Number(db.prepare("SELECT COUNT(*) AS n FROM staff_deposits").get()?.n || 0),
+      coreCreditRates: Number(db.prepare("SELECT COUNT(*) AS n FROM credit_rates").get()?.n || 0),
+      coreWheelseyeVehicles: Number(db.prepare("SELECT COUNT(*) AS n FROM wheelseye_vehicles").get()?.n || 0),
+      coreVendors: Number(db.prepare("SELECT COUNT(*) AS n FROM delivery_vendors").get()?.n || 0),
       missingBookingParties: countMissingBookingParties(db),
     };
     return { ...status, counts };
@@ -449,6 +458,28 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
     return { ok: true, ...result, creditRatesInserted: rateResult.inserted, totalCreditRates: rateResult.totalCreditRates };
   }
 
+  // Owner: idempotently sync ALL workbook domains (staff, attendance, salary, payroll, deposits, parties, credit rates, vehicles, vendors)
+  if (method === "POST" && path === "/api/workbook/sync-all") {
+    if (!isOwner) {
+      throw fail(403, "Only Owner can sync all workbook data into the live database.");
+    }
+    const summary = syncAllWorkbookDomains(db, employee.id);
+    try {
+      db.prepare(
+        "INSERT INTO master_audit(actor_id,action,entity,target_id,occurred_at) VALUES(?,?,?,?,?)",
+      ).run(
+        employee.id,
+        "workbook_all_synced",
+        "workbook",
+        `emp+${summary.employees.inserted}/att+${summary.attendance.inserted}/pay+${summary.payroll.payrollInserted}/dep+${summary.deposits.inserted}/rates+${summary.creditRates.inserted}/veh+${summary.vehicles.gpsInserted}`,
+        new Date().toISOString(),
+      );
+    } catch {
+      // Audit optional on minimal schemas.
+    }
+    return summary;
+  }
+
   // Owner-only one-time preset via JSON payload
   if (method === "POST" && path === "/api/workbook/preset") {
     if (!isOwner) throw fail(403, "Only the Owner can apply a workbook preset.");
@@ -459,6 +490,9 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
       presetKey: payload.presetKey || undefined,
       appliedBy: employee.id,
     });
+    if (!result.skipped) {
+      result.sync = syncAllWorkbookDomains(db, employee.id);
+    }
     return result;
   }
 

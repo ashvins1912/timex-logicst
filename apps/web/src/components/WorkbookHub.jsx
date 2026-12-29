@@ -735,12 +735,14 @@ export default function WorkbookHub({ employee, revision, go }) {
   const [err, setErr] = useState("");
   const [syncMsg, setSyncMsg] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [localRev, setLocalRev] = useState(0);
+  const effectiveRevision = (revision || 0) + localRev;
 
   useEffect(()=>{
     let active=true;setErr("");
     Promise.all([api("workbook/status"),api("workbook/overview")]).then(([s,o])=>{if(active){setStatus(s);setOverview(o);}},e=>{if(active)setErr(e.message);});
     return ()=>{active=false;};
-  },[revision]);
+  },[effectiveRevision]);
 
   async function syncParties() {
     setSyncing(true);
@@ -751,8 +753,35 @@ export default function WorkbookHub({ employee, revision, go }) {
       setSyncMsg(
         `Synced parties: ${res.inserted} added, ${res.enriched} enriched, ${res.cityUpdated} cities fixed, ${res.reassigned} branch assignments updated (${fmtNum(res.totalParties)} total).`,
       );
+      setLocalRev((r) => r + 1);
     } catch (e) {
       setErr(e.message || "Party sync failed.");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function syncAll() {
+    setSyncing(true);
+    setErr("");
+    setSyncMsg("");
+    try {
+      const res = await api("workbook/sync-all", {});
+      setSyncMsg(
+        `Full Workbook → DB Sync complete: ` +
+          `Employees +${res.employees?.inserted || 0} (${fmtNum(res.employees?.total)} total), ` +
+          `Attendance +${res.attendance?.inserted || 0} (${fmtNum(res.attendance?.totalAttendance)} total), ` +
+          `Salary +${res.payroll?.salaryInserted || 0}, ` +
+          `Payroll +${res.payroll?.payrollInserted || 0}, ` +
+          `Deposits +${res.deposits?.inserted || 0}, ` +
+          `Credit Rates +${res.creditRates?.inserted || 0}, ` +
+          `Fleet GPS +${res.vehicles?.gpsInserted || 0}, ` +
+          `Vendors +${res.vendors?.inserted || 0}, ` +
+          `Parties +${res.parties?.inserted || 0}.`,
+      );
+      setLocalRev((r) => r + 1);
+    } catch (e) {
+      setErr(e.message || "Full workbook sync failed.");
     } finally {
       setSyncing(false);
     }
@@ -782,18 +811,28 @@ export default function WorkbookHub({ employee, revision, go }) {
               Preset Locked · {fmtNum(isOwner?status.counts?.archivedRows:status.counts?.bookings)} rows
             </span>
             {canSyncParties && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={syncing}
-                onClick={syncParties}
-              >
-                {syncing
-                  ? "Syncing…"
-                  : status.counts?.missingBookingParties > 0
-                    ? `Sync Parties (${fmtNum(status.counts.missingBookingParties)} missing)`
-                    : "Sync & Enrich Parties"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={syncing}
+                  onClick={syncAll}
+                >
+                  {syncing ? "Syncing…" : "Sync All Data → Live DB"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={syncing}
+                  onClick={syncParties}
+                >
+                  {syncing
+                    ? "Syncing…"
+                    : status.counts?.missingBookingParties > 0
+                      ? `Sync Parties (${fmtNum(status.counts.missingBookingParties)} missing)`
+                      : "Sync & Enrich Parties"}
+                </button>
+              </>
             )}
           </div>
         ) : (
@@ -828,6 +867,17 @@ export default function WorkbookHub({ employee, revision, go }) {
           <span><strong>Bookings:</strong> {fmtNum(status.counts?.bookings)}</span>
           <span><strong>Parties:</strong> {fmtNum(status.counts?.coreParties)}</span>
           <span><strong>Branches:</strong> {fmtNum(status.counts?.coreBranches)}</span>
+          {isOwner && (
+            <>
+              <span><strong>Live Staff:</strong> {fmtNum(status.counts?.coreEmployees)}</span>
+              <span><strong>Live Attendance:</strong> {fmtNum(status.counts?.coreAttendance)}</span>
+              <span><strong>Live Payroll:</strong> {fmtNum(status.counts?.corePayroll)}</span>
+              <span><strong>Live Deposits:</strong> {fmtNum(status.counts?.coreDeposits)}</span>
+              <span><strong>Live Rates:</strong> {fmtNum(status.counts?.coreCreditRates)}</span>
+              <span><strong>Live Fleet:</strong> {fmtNum(status.counts?.coreWheelseyeVehicles)}</span>
+              <span><strong>Live Vendors:</strong> {fmtNum(status.counts?.coreVendors)}</span>
+            </>
+          )}
           <span><strong>Applied:</strong> {status.appliedAt?.slice(0, 10)}</span>
         </div>
       )}
@@ -848,12 +898,12 @@ export default function WorkbookHub({ employee, revision, go }) {
       </div>
 
       {tab === "overview" && <OverviewTab overview={overview} isOwner={isOwner} />}
-      {tab === "bookings" && <BookingsTab isOwner={isOwner} revision={revision}/> }
-      {tab === "routes" && isOwner && <RoutesTab revision={revision}/>}
-      {tab === "attendance" && isOwner && <AttendanceTab revision={revision}/>}
-      {tab === "finance" && isOwner && <FinanceTab revision={revision}/>}
-      {tab === "sheets" && isOwner && <SheetsTab revision={revision}/>}
-      {tab === "reconciliation" && isOwner && <ReconciliationTab revision={revision}/>}
+      {tab === "bookings" && <BookingsTab isOwner={isOwner} revision={effectiveRevision}/> }
+      {tab === "routes" && isOwner && <RoutesTab revision={effectiveRevision}/>}
+      {tab === "attendance" && isOwner && <AttendanceTab revision={effectiveRevision}/>}
+      {tab === "finance" && isOwner && <FinanceTab revision={effectiveRevision}/>}
+      {tab === "sheets" && isOwner && <SheetsTab revision={effectiveRevision}/>}
+      {tab === "reconciliation" && isOwner && <ReconciliationTab revision={effectiveRevision}/>}
     </section>
   );
 }

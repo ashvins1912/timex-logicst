@@ -10,6 +10,7 @@ import {
   presetWorkbookOnce,
 } from "../../../../packages/db/src/seed/preset-once.js";
 import { presetWorkbookPostgresOnce } from "../../../../packages/db/src/seed/preset-pg.js";
+import { syncAllWorkbookDomains } from "../../../../packages/db/src/seed/sync-workbook-all.js";
 import { extractXlsxBuffer } from "../../../../packages/db/src/seed/extract-xlsx.js";
 import {
   runMigrationPreflight,
@@ -167,7 +168,13 @@ export async function migrationsRoutes(db, employee, method, path, url, payload)
 
     const now = new Date().toISOString();
     const migId = "seed-" + randomUUID().slice(0, 12);
+    let syncSummary = null;
     if (!result.skipped) {
+      try {
+        syncSummary = syncAllWorkbookDomains(db, employee.id);
+      } catch {
+        // Non-fatal if partial schema; Owner can re-sync from Workbook Data Hub.
+      }
       db.prepare(
         `INSERT INTO sql_migrations_log(migration_id, name, deploy_mode, schema_from, schema_to, checksum_sha256, status, statements_count, backup_file, summary_json, actor_id, executed_at)
          VALUES(?, ?, 'retain', ?, ?, ?, 'applied', ?, ?, ?, ?, ?)`,
@@ -190,6 +197,7 @@ export async function migrationsRoutes(db, employee, method, path, url, payload)
 
     return {
       ...result,
+      sync: syncSummary,
       migrationId: result.skipped ? null : migId,
       message: result.skipped
         ? "Database is already seeded once for this preset key."
