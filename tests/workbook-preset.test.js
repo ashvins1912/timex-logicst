@@ -295,6 +295,8 @@ test("workbook API enforces auth, owner-only rates/CREDIT privacy, accountant bl
   ).json();
   assert.equal(sync1.ok, true);
   assert.equal(sync1.inserted, 2);
+  assert.equal(sync1.creditRatesInserted, 1);
+  assert.equal(sync1.totalCreditRates, 1);
   const newShipper = db.prepare("SELECT * FROM parties WHERE UPPER(name)='NEW SHIPPER'").get();
   assert.equal(newShipper.branch_id, shahdolId);
   assert.equal(newShipper.city, "Shahdol");
@@ -312,4 +314,44 @@ test("workbook API enforces auth, owner-only rates/CREDIT privacy, accountant bl
   assert.equal(sync2.enriched, 0);
   assert.equal(sync2.cityUpdated, 0);
   assert.equal(sync2.reassigned, 0);
+  assert.equal(sync2.creditRatesInserted, 0);
+
+  // Bilty booking screen merges workbook_bookings and redacts CREDIT for staff
+  const ownerOpsBookings = await (
+    await fetch(base + "/api/bookings", { headers: { Cookie: ownerCookie } })
+  ).json();
+  assert.equal(ownerOpsBookings.total, 3);
+  assert.equal(ownerOpsBookings.bookings.length, 3);
+  assert.equal(ownerOpsBookings.bookings[0].source, "workbook");
+
+  db.prepare(
+    "INSERT INTO workbook_bookings(booking_id,bilty_no,booking_date,from_party,from_phone,from_address,to_party,to_phone,to_address,destination,nag,weight_kg,payment_type,amount_paise,delivery_status,source_station,raw_json) VALUES('sync-2','99902','2026-12-20','ACME TRADERS','','','NEW RECEIVER','','','SHAHDOL',1,2,'CREDIT',55000,'Pending','Jabalpur','{}')",
+  ).run();
+  const staffCreditBookings = await (
+    await fetch(base + "/api/bookings?payment=CREDIT", { headers: { Cookie: staffCookie } })
+  ).json();
+  assert.equal(staffCreditBookings.total, 1);
+  assert.equal(staffCreditBookings.bookings[0].credit_amount_hidden, true);
+  assert.equal(staffCreditBookings.bookings[0].amount_paise, undefined);
+
+  // Tracking screen lists and looks up workbook bilties
+  const trackList = await (
+    await fetch(base + "/api/tracking?mode=all", { headers: { Cookie: ownerCookie } })
+  ).json();
+  assert.equal(trackList.shipments.length, 4);
+
+  const trackOne = await (
+    await fetch(base + "/api/tracking/99901", { headers: { Cookie: ownerCookie } })
+  ).json();
+  assert.equal(trackOne.shipment.bilty_no, "99901");
+  assert.equal(trackOne.shipment.consignor, "NEW SHIPPER");
+  assert.ok(trackOne.events.length >= 1);
+
+  // Reports -> Delivery performance includes delivered workbook bookings
+  const delRep = await (
+    await fetch(base + "/api/reports?type=deliveries&from=2026-12-01&to=2026-12-31", {
+      headers: { Cookie: ownerCookie },
+    })
+  ).json();
+  assert.ok(delRep.rows.length >= 1);
 });

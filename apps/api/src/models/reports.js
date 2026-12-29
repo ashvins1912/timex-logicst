@@ -122,8 +122,25 @@ function bookingReport(db,ctx,type){
 }
 function deliveryReport(db,ctx,type){
  if(type==='deliveries'){
-  const w=scopedWhere(where(ctx,localDay('l.delivered_at'),'l.branch_id'),locationPredicate(ctx.access,'i.destination')),detail=ctx.role!=='staff'&&!restricted(ctx.access);
-  return {columns:[dateCol,branchCol,...(detail?[col('employee','Delivered by')]:[]),count,nag,col('pods','PODs','number')],rows:rows(db,`SELECT ${localDay('l.delivered_at')} day,${branchName} branch,${detail?"l.actor_id||' · '||e.name employee,":''}COUNT(*) bilties,SUM(l.delivered_nag) nag,COUNT(*) pods FROM delivery_records l JOIN branches b ON b.id=l.branch_id JOIN employees e ON e.id=l.actor_id JOIN manifest_items i ON i.id=l.item_id WHERE ${w.sql} GROUP BY day,b.id${detail?',l.actor_id':''} ORDER BY day,b.name${detail?',employee':''}`,w.args),chartLabel:'day',chartValue:'bilties',note:'Actual delivery date and receiving/delivery branch, not booking date. Each record has a POD.'};
+  const isLocScoped=restricted(ctx.access);
+  const w=scopedWhere(where(ctx,localDay('l.delivered_at'),'l.branch_id'),locationPredicate(ctx.access,'i.destination')),detail=ctx.role!=='staff'&&!isLocScoped;
+  const liveRows=rows(db,`SELECT ${localDay('l.delivered_at')} day,${branchName} branch,${detail?"l.actor_id||' · '||e.name employee,":''}COUNT(*) bilties,SUM(l.delivered_nag) nag,COUNT(*) pods FROM delivery_records l JOIN branches b ON b.id=l.branch_id JOIN employees e ON e.id=l.actor_id JOIN manifest_items i ON i.id=l.item_id WHERE ${w.sql} GROUP BY day,b.id${detail?',l.actor_id':''} ORDER BY day,b.name${detail?',employee':''}`,w.args);
+  const columns=[dateCol,branchCol,...(detail?[col('employee','Delivered by')]:[]),count,nag,col('pods','PODs','number')];
+  let note='Actual delivery date and receiving/delivery branch, not booking date. Each record has a POD.';
+  if(isLocScoped)return {columns,rows:liveRows,chartLabel:'day',chartValue:'bilties',note};
+  const bMap=new Map(db.prepare('SELECT code,name FROM branches').all().map(b=>[String(b.name).toUpperCase(),b.code+' · '+b.name]));
+  const wf=workbookBranchFilter(db,ctx);
+  const map=new Map();
+  const add=(day,branch,emp,b,n,p)=>{const k=day+'|'+branch+'|'+(detail?emp:'');const prev=map.get(k)||{day,branch,...(detail?{employee:emp}:{}),bilties:0,nag:0,pods:0};prev.bilties+=Number(b||0);prev.nag+=Number(n||0);prev.pods+=Number(p||0);map.set(k,prev);};
+  for(const r of liveRows)add(r.day,r.branch,r.employee||'',r.bilties,r.nag,r.pods);
+  try{
+   const dayExpr="COALESCE(NULLIF(delivery_date,''), NULLIF(substr(delivered_at,1,10),''), booking_date)";
+   const empExpr="COALESCE(NULLIF(TRIM(receipt_recorded_by),''), NULLIF(TRIM(staff_name),''), 'Workbook')";
+   const wbRows=rows(db,`SELECT ${dayExpr} day,UPPER(TRIM(source_station)) station,${detail?empExpr:'\'\''} employee,COUNT(*) bilties,COALESCE(SUM(nag),0) nag,SUM(CASE WHEN pod_recipient<>'' THEN 1 ELSE 0 END) pods FROM workbook_bookings WHERE delivery_status='Delivered' AND ${dayExpr} BETWEEN ? AND ? AND ${wf.sql} GROUP BY ${dayExpr},UPPER(TRIM(source_station))${detail?','+empExpr:''}`,[ctx.from,ctx.to,...wf.args]);
+   for(const r of wbRows){const bLabel=wf.branchLabel||bMap.get(r.station)||r.station||'Unassigned';add(r.day,bLabel,r.employee||'Workbook',r.bilties,r.nag,r.pods);}
+   if(wbRows.length)note+=' Includes delivered workbook bookings.';
+  }catch{}
+  return {columns,rows:[...map.values()].sort((a,b)=>a.day.localeCompare(b.day)||a.branch.localeCompare(b.branch)),chartLabel:'day',chartValue:'bilties',note};
  }
  const w=scopedWhere(where(ctx,localDay('i.inscan_at'),'m.destination_branch_id'),locationPredicate(ctx.access,'i.destination'));
  return {columns:[dateCol,branchCol,count,col('shortage','Original shortage NAG','number'),col('damage','Original damaged NAG','number'),col('open','Open cases','number'),col('resolved','Resolved cases','number')],rows:rows(db,`SELECT ${localDay('i.inscan_at')} day,${branchName} branch,COUNT(*) bilties,SUM(MAX(0,i.nag-r.received_nag)) shortage,SUM(r.damaged_nag) damage,SUM(r.resolved_at IS NULL) open,SUM(r.resolved_at IS NOT NULL) resolved FROM shipment_receipts r JOIN manifest_items i ON i.id=r.item_id JOIN manifests m ON m.id=i.manifest_id JOIN branches b ON b.id=m.destination_branch_id WHERE ${w.sql} AND (r.received_nag<i.nag OR r.damaged_nag>0) GROUP BY day,b.id ORDER BY day,b.name`,w.args),chartLabel:'day',chartValue:'bilties',note:'Original shortage/damage recorded on receipt date at destination; open/resolved state is current.'};

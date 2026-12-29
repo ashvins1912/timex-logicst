@@ -1,19 +1,20 @@
 (()=>{
 const el=id=>document.getElementById(id),search=el('tracking-search'),resolve=el('tracking-resolve'),deliver=el('tracking-deliver');
-let version=0,active=null,next=null,request=0,busy=false;
+let version=0,active=null,next=null,nextWb=null,request=0,busy=false;
 const valid=(v=version)=>profile&&current==='Tracking'&&viewVersion===v;
 const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text??'—';if(cls)n.className=cls;return n;};
-const ist=t=>t?new Date(t).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'—';
+const ist=t=>{if(!t)return '—';const d=new Date(t);return Number.isNaN(d.getTime())?String(t):d.toLocaleString('en-IN',{timeZone:'Asia/Kolkata'});};
 function msg(text='',error=false){const m=el('tracking-message');m.hidden=!text;m.textContent=text;m.classList.toggle('error-message',error);}
-function clear(){active=null;next=null;request++;search.reset();resolve.reset();deliver.reset();el('tracking-detail').hidden=true;el('tracking-list').replaceChildren();el('tracking-summary').replaceChildren();el('tracking-events').replaceChildren();el('tracking-pod').removeAttribute('href');el('tracking-exception').textContent='';el('tracking-delivery-record').textContent='';msg();}
+function clear(){active=null;next=null;nextWb=null;request++;search.reset();resolve.reset();deliver.reset();el('tracking-detail').hidden=true;el('tracking-list').replaceChildren();el('tracking-summary').replaceChildren();el('tracking-events').replaceChildren();el('tracking-pod').removeAttribute('href');el('tracking-exception').textContent='';el('tracking-delivery-record').textContent='';msg();}
 function open(v){clear();version=v;el('tracking-mode').value='pending';load();}
 function failure(e,v){if(valid(v)){if(e.status===401)loginView();else msg(e.message,true);}}
 function tr(values){const r=node('tr','');for(const x of values)r.append(node('td',x));return r;}
 async function load(more=false){const v=version,ticket=++request,mode=el('tracking-mode').value;el('tracking-more').disabled=true;
- try{const result=await api('tracking?mode='+mode+(more&&next?'&before='+next:''));if(!valid(v)||ticket!==request)return;
+ try{const q=more?(next?'&before='+next:nextWb?'&wbOffset='+nextWb:''):'';
+ const result=await api('tracking?mode='+mode+q);if(!valid(v)||ticket!==request)return;
  if(!more)el('tracking-list').replaceChildren();
  for(const s of result.shipments){const row=tr([s.bilty_no,s.booking_branch,s.destination,s.nag,s.effective_received===null?'—':s.effective_received+' / '+s.effective_damaged,s.status]);const b=node('button','View','secondary small-button');b.type='button';b.onclick=()=>lookup(s.bilty_no);const td=node('td','');td.append(b);row.append(td);el('tracking-list').append(row);}
- next=result.next;el('tracking-more').hidden=!next;el('tracking-empty').hidden=el('tracking-list').children.length>0;
+ next=result.next;nextWb=result.nextWb??null;el('tracking-more').hidden=!(next||nextWb);el('tracking-empty').hidden=el('tracking-list').children.length>0;
  }catch(e){failure(e,v);}finally{if(valid(v)&&ticket===request)el('tracking-more').disabled=false;}
 }
 let detailTicket=0;

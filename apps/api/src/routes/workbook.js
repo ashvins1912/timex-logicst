@@ -1,6 +1,6 @@
 import {mappingStatus,reconcilePending} from "../../../../packages/db/src/seed/reconcile.js";
 import { getPresetStatus, presetWorkbookOnce } from "../../../../packages/db/src/seed/preset-once.js";
-import { syncPartiesFromWorkbook, countMissingBookingParties } from "../../../../packages/db/src/seed/sync-parties.js";
+import { syncPartiesFromWorkbook, syncCreditRatesFromWorkbook, countMissingBookingParties } from "../../../../packages/db/src/seed/sync-parties.js";
 
 const OWNER_ONLY_SHEETS = new Set([
   "Billing Detail Settings",
@@ -426,12 +426,13 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
     };
   }
 
-  // Owner/Admin: idempotently sync missing consignors/consignees and enrich party metadata
+  // Owner: idempotently sync missing consignors/consignees, enrich party metadata, and sync CREDIT rates
   if (method === "POST" && path === "/api/workbook/sync-parties") {
     if (!isOwner) {
       throw fail(403, "Only Owner can sync company-wide parties from workbook data.");
     }
     const result = syncPartiesFromWorkbook(db);
+    const rateResult = syncCreditRatesFromWorkbook(db, employee.id);
     try {
       db.prepare(
         "INSERT INTO master_audit(actor_id,action,entity,target_id,occurred_at) VALUES(?,?,?,?,?)",
@@ -439,13 +440,13 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
         employee.id,
         "workbook_parties_synced",
         "parties",
-        `+${result.inserted}/~${result.enriched + result.cityUpdated + result.reassigned}`,
+        `+${result.inserted}/~${result.enriched + result.cityUpdated + result.reassigned}/rates+${rateResult.inserted}`,
         new Date().toISOString(),
       );
     } catch {
       // Audit optional on minimal schemas.
     }
-    return { ok: true, ...result };
+    return { ok: true, ...result, creditRatesInserted: rateResult.inserted, totalCreditRates: rateResult.totalCreditRates };
   }
 
   // Owner-only one-time preset via JSON payload

@@ -167,7 +167,7 @@ function renderRows(){
   if(['Party Master','Vehicle Master','Credit Rate Master'].includes(page)&&profile.role!=='staff')action.append(button('Edit',()=>openEditor(r)));
   else if(page==='Bilty booking'&&r.revision){if(profile.role==='owner'&&r.credit_pricing_pending)action.append(button('Fill CREDIT amount',()=>openPricing(r)));if(r.status==='Booked'&&!r.manifest_id)action.append(button('Request edit',()=>openEditor(r)));const select=document.createElement('select');for(const [v,label] of [['a4','A4'],['a5','A5'],['thermal80','80 mm'],['thermal58','58 mm']])select.append(new Option(label,v));select.setAttribute('aria-label','Bilty print size');const link=text('a','Bilty PDF','secondary small-button pdf-link');link.target='_blank';link.rel='noopener';const update=()=>link.href='/api/bilties/'+encodeURIComponent(r.bilty_no)+'/pdf?format='+select.value;select.onchange=update;update();action.append(select,link,button('Customer tracking',()=>{const prior=action.querySelector('.customer-code-panel');if(prior)prior.remove();manageCustomerAccess(r,action);}));}
   else if(page==='Approvals'&&r.status==='pending'&&profile.role==='owner'){action.append(button('Approve',()=>decide(r,'approved')),button('Reject',()=>decide(r,'rejected')));}
-  else action.textContent='—';tr.append(action);get('ops-body').append(tr);
+  else action.textContent=r.source==='workbook'?'Workbook':'—';tr.append(action);get('ops-body').append(tr);
  }
  get('ops-empty').hidden=list.length>0;get('ops-empty').textContent=rows.length?'No matching records.':'No records yet.';get('ops-count').textContent=list.length+' records displayed'+(page==='Approvals'?' · latest 250':'');
  if(page==='Bilty booking'){

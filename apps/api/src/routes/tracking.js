@@ -1,4 +1,4 @@
-import {shipmentPredicate,mayDeliverLocation} from '../../../../packages/shared/src/location-scope.js';
+import {restricted,shipmentPredicate,mayDeliverLocation} from '../../../../packages/shared/src/location-scope.js';
 import {createHash} from 'node:crypto';
 import {decodeUpload} from '../services/upload-policy.js';
 import {recordCollectionInTx} from './staff-cash.js';
@@ -50,6 +50,65 @@ function pod(data){
  if(!valid)throw err(400,'POD content does not match its file type.');
  return {type,bytes,hash:createHash('sha256').update(bytes).digest('hex')};
 }
+function workbookTrackingWhere(db,a,mode){
+ const conds=['NOT EXISTS (SELECT 1 FROM migration_booking_ids l WHERE l.source_booking_id=workbook_bookings.booking_id)'];
+ const args=[];
+ if(a.role!=='owner'){
+  const b=db.prepare('SELECT name FROM branches WHERE id=?').get(a.branch_id);
+  if(!b)return {sql:'1=0',args:[]};
+  conds.push('UPPER(TRIM(source_station))=?');
+  args.push(String(b.name||'').trim().toUpperCase());
+ }
+ if(mode==='delivered')conds.push("delivery_status='Delivered'");
+ else if(mode==='pending')conds.push("delivery_status<>'Delivered'");
+ else if(mode==='exceptions')conds.push('1=0');
+ return {sql:conds.join(' AND '),args};
+}
+function decorateWorkbookRow(r){
+ const delivered=r.delivery_status==='Delivered';
+ return {
+  id:'wb-'+r.booking_id,
+  bilty_no:String(r.bilty_no||r.booking_id),
+  booked_on:r.booking_date||'',
+  booking_branch:r.source_station||'Workbook',
+  destination:r.destination||'',
+  consignor:r.from_party||'',
+  consignee:r.to_party||'',
+  goods:r.item_type||'',
+  nag:Number(r.nag||0),
+  effective_received:null,
+  effective_damaged:null,
+  manifest_no:null,
+  destination_name:r.destination||'',
+  status:delivered?'Delivered':'Pending delivery',
+  pending:!delivered,
+  exceptionOpen:false,
+  discrepancy:false,
+  canDeliver:false,
+  canResolve:false,
+  delivered_at:r.delivered_at||r.delivery_date||null,
+  delivered_nag:delivered?Number(r.nag||0):null,
+  receiver:r.pod_recipient||'',
+  delivery_actor:r.receipt_recorded_by||r.staff_name||'',
+  delivery_note:'',
+  delivery_payment_status:r.amount_received||'',
+  actual_received_paise:Number(r.actual_received_paise||0),
+  pod_type:null,
+  source:'workbook',
+ };
+}
+function workbookDetail(db,a,no){
+ const wf=workbookTrackingWhere(db,a,'all');
+ const r=db.prepare(`SELECT * FROM workbook_bookings WHERE ${wf.sql} AND UPPER(TRIM(bilty_no))=UPPER(?) ORDER BY booking_date DESC LIMIT 1`).get(...wf.args,String(no));
+ if(!r)throw err(404,'Shipment not found in your branch.');
+ const shipment=decorateWorkbookRow(r);
+ const events=[];
+ if(r.booking_date)events.push({event:'booked',occurred_at:r.booking_saved_at||r.booking_date,actor_id:r.booked_by||r.staff_name||'Workbook',branch_name:r.source_station||'Workbook',manifest_no:null});
+ if(r.delivery_status==='Delivered'&&(r.delivered_at||r.delivery_date)){
+  events.push({event:'delivered',occurred_at:r.delivered_at||r.delivery_date,actor_id:r.receipt_recorded_by||r.staff_name||'Workbook',branch_name:r.destination||'',manifest_no:null});
+ }
+ return {shipment,events};
+}
 export function trackingRoutes(db,a,path,method,data,url){
  if(a.must_change_password)throw err(403,'Change your temporary password first.');
  if(path==='/api/tracking'&&method==='GET'){
@@ -58,15 +117,34 @@ export function trackingRoutes(db,a,path,method,data,url){
   const filters={all:'1=1',pending:"i.inscan_at IS NOT NULL AND c.status<>'Delivered' AND (r.resolved_received IS NULL OR r.resolved_received>0)",exceptions:'i.inscan_at IS NOT NULL AND (r.received_nag<c.nag OR r.damaged_nag>0)',delivered:"c.status='Delivered'"};
   const after=Number(url.searchParams.get('before')||Number.MAX_SAFE_INTEGER);
   if(!Number.isSafeInteger(after)||after<1)throw err(400,'Invalid page.');
-  const result=db.prepare(sql+' WHERE '+s.sql+' AND '+filters[mode]+' AND c.id<? ORDER BY c.id DESC LIMIT 101').all(...s.args,after);
+  const wbOffset=Number(url.searchParams.get('wbOffset')||0);
+  if(!Number.isSafeInteger(wbOffset)||wbOffset<0)throw err(400,'Invalid page.');
+  const result=wbOffset>0?[]:db.prepare(sql+' WHERE '+s.sql+' AND '+filters[mode]+' AND c.id<? ORDER BY c.id DESC LIMIT 101').all(...s.args,after);
   const rows=result.slice(0,100).map(r=>decorate(db,r,a));
-  return {shipments:rows,next:result.length>100?rows.at(-1).id:null};
+  let next=result.length>100?rows.at(-1).id:null;
+  let nextWb=null;
+  if(!next&&rows.length<100&&!restricted(a)&&mode!=='exceptions'){
+   try{
+    const wf=workbookTrackingWhere(db,a,mode);
+    const take=100-rows.length;
+    const wbRes=db.prepare(`SELECT * FROM workbook_bookings WHERE ${wf.sql} ORDER BY booking_date DESC, bilty_no DESC LIMIT ? OFFSET ?`).all(...wf.args,take+1,wbOffset);
+    rows.push(...wbRes.slice(0,take).map(decorateWorkbookRow));
+    if(wbRes.length>take)nextWb=wbOffset+take;
+   }catch{}
+  }
+  return {shipments:rows,next,nextWb};
  }
  const match=/^\/api\/tracking\/([A-Za-z0-9.]{1,32})(?:\/(resolve|deliver|pod))?$/.exec(path);
  if(!match)throw err(404,'Not found.');
  const no=validateBiltyIdentifier(match[1]);
  const op=match[2];
- if(!op&&method==='GET')return detail(db,a,no);
+ if(!op&&method==='GET'){
+  try{return detail(db,a,no);}
+  catch(e){
+   if(e.status===404&&!restricted(a))return workbookDetail(db,a,no);
+   throw e;
+  }
+ }
  if(op==='pod'&&method==='GET'){
   const r=row(db,a,no);const file=db.prepare('SELECT pod_type,pod_bytes FROM delivery_records WHERE consignment_id=?').get(r.id);
   if(!file)throw err(404,'POD not available.');return file;

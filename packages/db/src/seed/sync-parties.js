@@ -441,3 +441,85 @@ export function syncPartiesFromWorkbook(db, { alreadyInTransaction = false } = {
     throw err;
   }
 }
+
+/**
+ * Idempotently syncs `workbook_billing_rates` (`party_type='CREDIT'`) into
+ * `credit_rates` for matched parties without overwriting existing rules.
+ */
+export function syncCreditRatesFromWorkbook(db, actorId, { alreadyInTransaction = false } = {}) {
+  if (!actorId) return { inserted: 0, skipped: 0, totalCreditRates: 0 };
+  const run = () => {
+    let rates = [];
+    try {
+      rates = db
+        .prepare(
+          "SELECT party_name, location, rate_paise, min_freight_paise FROM workbook_billing_rates WHERE party_type='CREDIT'",
+        )
+        .all();
+    } catch {
+      return { inserted: 0, skipped: 0, totalCreditRates: 0 };
+    }
+    if (!rates.length) {
+      const total = Number(db.prepare("SELECT COUNT(*) AS n FROM credit_rates").get()?.n || 0);
+      return { inserted: 0, skipped: 0, totalCreditRates: total };
+    }
+    const partyByKey = new Map();
+    for (const p of db.prepare("SELECT id, branch_id, name FROM parties ORDER BY id").all()) {
+      const k = normalizeKey(p.name);
+      if (k && !partyByKey.has(k)) partyByKey.set(k, p);
+    }
+    const existing = new Set(
+      db
+        .prepare("SELECT branch_id, party_id, destination_key FROM credit_rates")
+        .all()
+        .map((r) => `${r.branch_id}|${r.party_id}|${r.destination_key}`),
+    );
+    const insertStmt = db.prepare(
+      `INSERT OR IGNORE INTO credit_rates(branch_id, party_id, destination, destination_key, rate_mode, rate_paise, minimum_paise, active, updated_by, updated_at)
+       VALUES(?, ?, ?, ?, 'NAG', ?, ?, 1, ?, ?)`,
+    );
+    const now = new Date().toISOString();
+    let inserted = 0;
+    let skipped = 0;
+    for (const r of rates) {
+      const p = partyByKey.get(normalizeKey(r.party_name));
+      const ratePaise = Number(r.rate_paise || 0);
+      if (!p || ratePaise <= 0) {
+        skipped++;
+        continue;
+      }
+      const dest = cleanText(r.location, 120);
+      const destKey = dest.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+      const k = `${p.branch_id}|${p.id}|${destKey}`;
+      if (existing.has(k)) {
+        skipped++;
+        continue;
+      }
+      insertStmt.run(
+        p.branch_id,
+        p.id,
+        dest,
+        destKey,
+        ratePaise,
+        Math.max(0, Number(r.min_freight_paise || 0)),
+        actorId,
+        now,
+      );
+      existing.add(k);
+      inserted++;
+    }
+    const totalCreditRates = Number(db.prepare("SELECT COUNT(*) AS n FROM credit_rates").get()?.n || 0);
+    return { inserted, skipped, totalCreditRates };
+  };
+
+  if (alreadyInTransaction) return run();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const out = run();
+    db.exec("COMMIT");
+    return out;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}

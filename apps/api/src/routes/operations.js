@@ -216,13 +216,83 @@ export function operationsRoutes(db,a,path,method,data,url){
   const page=get('page')?parsePositive(get('page'),'page',1000000):1;
   const pageSize=get('pageSize')?parsePositive(get('pageSize'),'page size',250):250;
   // Apply branch scope and every filter before counting or limiting rows; never include CREDIT in collection totals.
-  const summaries=db.prepare(`SELECT COUNT(*) count,COALESCE(SUM(c.nag),0) nag,
+  const rawLiveSum=db.prepare(`SELECT COUNT(*) count,COALESCE(SUM(c.nag),0) nag,
     COALESCE(SUM(CASE WHEN d.payment_mode='PAID' THEN c.amount_paise ELSE 0 END),0) paid_paise,
     COALESCE(SUM(CASE WHEN d.payment_mode='TO-PAY' THEN c.amount_paise ELSE 0 END),0) to_pay_paise
     FROM consignments c LEFT JOIN booking_details d ON d.consignment_id=c.id WHERE `+where).get(...args);
+  const liveCount=Number(rawLiveSum?.count||0);
+  let wbCount=0,wbNag=0,wbPaid=0,wbToPay=0,wbWhere='1=1',wbArgs=[];
+  const branchesAll=db.prepare('SELECT id,code,name FROM branches').all();
+  const branchById=new Map(branchesAll.map(b=>[Number(b.id),b]));
+  const branchByName=new Map(branchesAll.map(b=>[String(b.name||'').trim().toUpperCase(),b]));
+  if(loc.sql==='1=1'){
+   const wbConds=['NOT EXISTS (SELECT 1 FROM migration_booking_ids l WHERE l.source_booking_id=workbook_bookings.booking_id)'];
+   const filterBranch=get('branch')?Number(get('branch')):null;
+   const scopedBranchId=filterBranch??(a.role==='owner'?null:a.branch_id);
+   if(scopedBranchId!==null){
+    const bRow=branchById.get(Number(scopedBranchId));
+    if(!bRow)wbConds.push('1=0');
+    else{wbConds.push('UPPER(TRIM(source_station))=?');wbArgs.push(String(bRow.name||'').trim().toUpperCase());}
+   }
+   if(get('bilty')){wbConds.push('UPPER(TRIM(bilty_no))=UPPER(?)');wbArgs.push(get('bilty'));}
+   if(get('date')){wbConds.push('booking_date=?');wbArgs.push(get('date'));}
+   if(get('payment')){wbConds.push('UPPER(TRIM(payment_type))=?');wbArgs.push(get('payment'));}
+   if(get('status')){
+    const st=get('status');
+    if(st==='Delivered')wbConds.push("delivery_status='Delivered'");
+    else if(st==='Pending')wbConds.push("delivery_status<>'Delivered'");
+    else wbConds.push('1=0');
+   }
+   wbWhere=wbConds.join(' AND ');
+   try{
+    const ws=db.prepare(`SELECT COUNT(*) count,COALESCE(SUM(nag),0) nag,
+      COALESCE(SUM(CASE WHEN UPPER(TRIM(payment_type))='PAID' THEN amount_paise ELSE 0 END),0) paid_paise,
+      COALESCE(SUM(CASE WHEN UPPER(TRIM(payment_type))='TO-PAY' THEN amount_paise ELSE 0 END),0) to_pay_paise
+      FROM workbook_bookings WHERE `+wbWhere).get(...wbArgs);
+    wbCount=Number(ws?.count||0);wbNag=Number(ws?.nag||0);wbPaid=Number(ws?.paid_paise||0);wbToPay=Number(ws?.to_pay_paise||0);
+   }catch{wbCount=0;}
+  }
+  const summaries={
+   count:liveCount+wbCount,
+   nag:Number(rawLiveSum?.nag||0)+wbNag,
+   paid_paise:Number(rawLiveSum?.paid_paise||0)+wbPaid,
+   to_pay_paise:Number(rawLiveSum?.to_pay_paise||0)+wbToPay,
+  };
   const total=summaries.count, pages=Math.max(1,Math.ceil(total/pageSize)), currentPage=Math.min(page,pages);
-  const bookings=db.prepare(selectBooking+' WHERE '+where+' ORDER BY '+(a.role==='owner'?'d.credit_pricing_pending DESC,':'')+'c.id DESC LIMIT ? OFFSET ?').all(...args,pageSize,(currentPage-1)*pageSize).map(r=>safeBooking(a,r));
-  return {bookings,total,page:currentPage,pageSize,pages,summary:summaries};
+  const offset=(currentPage-1)*pageSize;
+  const liveRows=offset<liveCount?db.prepare(selectBooking+' WHERE '+where+' ORDER BY '+(a.role==='owner'?'d.credit_pricing_pending DESC,':'')+'c.id DESC LIMIT ? OFFSET ?').all(...args,pageSize,offset).map(r=>safeBooking(a,r)):[];
+  const remaining=pageSize-liveRows.length;
+  let wbRows=[];
+  if(remaining>0&&wbCount>0){
+   const wbOffset=Math.max(0,offset-liveCount);
+   const defaultB=branchByName.get('JABALPUR')||branchesAll[0]||{id:0,code:'WB',name:'Workbook'};
+   wbRows=db.prepare(`SELECT booking_id,bilty_no,booking_date,from_party,to_party,destination,nag,weight_kg,payment_type,amount_paise,item_type,delivery_status,source_station FROM workbook_bookings WHERE ${wbWhere} ORDER BY booking_date DESC, bilty_no DESC LIMIT ? OFFSET ?`).all(...wbArgs,remaining,wbOffset).map(r=>{
+    const b=branchByName.get(String(r.source_station||'').trim().toUpperCase())||defaultB;
+    const pm=String(r.payment_type||'').trim().toUpperCase();
+    return safeBooking(a,{
+     id:'wb-'+r.booking_id,
+     bilty_no:String(r.bilty_no||r.booking_id),
+     booked_on:r.booking_date||'',
+     branch_id:b.id,
+     branch_code:b.code,
+     branch_name:b.name,
+     destination:r.destination||'',
+     nag:Number(r.nag||0),
+     weight_grams:Math.round(Number(r.weight_kg||0)*1000),
+     amount_paise:Number(r.amount_paise||0),
+     payment_mode:pm||'TO-PAY',
+     courier_family:null,
+     goods:r.item_type||'',
+     status:r.delivery_status==='Delivered'?'Delivered':'Pending',
+     receipt_status:r.delivery_status==='Delivered'?'Delivered':'Pending delivery',
+     consignor_snapshot:JSON.stringify({name:r.from_party||'—'}),
+     consignee_snapshot:JSON.stringify({name:r.to_party||'—'}),
+     credit_pricing_pending:0,
+     source:'workbook',
+    });
+   });
+  }
+  return {bookings:[...liveRows,...wbRows],total,page:currentPage,pageSize,pages,summary:summaries};
  }
  if(path==='/api/bookings'&&method==='POST')return createBooking(db,a,data);
  const pricing=/^\/api\/bookings\/(\d+)\/credit-price$/.exec(path);
