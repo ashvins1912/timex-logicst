@@ -2,6 +2,7 @@ import { makeServer } from "../server.js";
 import { postgres } from "../cloud/postgres.js";
 import { publicOrigin, missingSettings } from "../cloud/environment.js";
 import { settings } from "../cloud/settings.js";
+import { isSetupRoute, handleOwnerSetup } from "../cloud/owner-setup.js";
 export default async function handler(req, res) {
   const origin = publicOrigin();
   const secret = process.env.TIMEX_OTP_SECRET;
@@ -27,6 +28,11 @@ export default async function handler(req, res) {
   }
   const db = postgres();
   try {
+    const setupPath = {"/owner-setup":"/api/owner-setup-page","/owner-setup.js":"/api/owner-setup-script"}[url.pathname] || url.pathname;
+    if (isSetupRoute(setupPath)) {
+      await handleOwnerSetup(req, res, db, origin, setupPath);
+      return;
+    }
     const server = makeServer({
       db,
       secure: true,
@@ -38,3 +44,4 @@ export default async function handler(req, res) {
     db.close();
   }
 }
+

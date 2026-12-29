@@ -29,6 +29,8 @@ export const config = {
           { source: "/healthz", destination: backend + "/healthz" },
         ]
       : [
+          { source: "/owner-setup", destination: "/api/index?__route=owner-setup-page" },
+          { source: "/owner-setup.js", destination: "/api/index?__route=owner-setup-script" },
           {
             source: "/api/:path((?!render$|index$).*)",
             destination: "/api/index?__route=:path",
@@ -67,3 +69,4 @@ export const config = {
     },
   ],
 };
+
