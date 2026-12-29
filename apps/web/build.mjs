@@ -41,6 +41,7 @@ const modules =
     .map((name) =>
       readFileSync(resolve(publicDir, name + "-client.js"), "utf8")
         .replaceAll("window.Timex", "controllers.")
+        .replaceAll("window.timexUuid()", "uuid()")
         .replaceAll("window.addEventListener(", "subscribe(")
         .replace(
           "setInterval(()=>sync(false),30000)",

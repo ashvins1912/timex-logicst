@@ -51,7 +51,7 @@ npm run deploy:vercel
 
 The Vercel build generates the React client and bundles the two runtime functions. The command targets production. For Git automation instead, set Settings → Environments → Production → Branch Tracking to main. A push to that branch replaces the CLI release. Use one trigger to avoid duplicate deployments.
 
-Check /healthz for a 200 and schemaVersion 29 on PostgreSQL, /api/me for a 401 before sign-in, /track for tracking and /server.js for a 404. Check real OTP, a synthetic booking, cross-tab refresh, scoped permissions, logout, PDF output, and a second deployment retaining the booking. The renderer requires the stable domain to accept signed function calls. Test protection settings. Hindi PDF output requires a deployable Devanagari font and RAQM as described in the README. Verify them in the target runtime. Keep individual requests and PDF responses below the [function limits](https://vercel.com/docs/functions/limitations). Follow [release acceptance](final-acceptance.md) before using real data.
+Check /healthz for a 200 and schemaVersion 33 on PostgreSQL, /api/me for a 401 before sign-in, /track for tracking and /server.js for a 404. Check real OTP, a synthetic booking, cross-tab refresh, scoped permissions, logout, PDF output, and a second deployment retaining the booking. The renderer requires the stable domain to accept signed function calls. Test protection settings. Hindi PDF output requires a deployable Devanagari font and RAQM as described in the README. Verify them in the target runtime. Keep individual requests and PDF responses below the [function limits](https://vercel.com/docs/functions/limitations). Follow [release acceptance](final-acceptance.md) before using real data.
 
 ## Property overrides
 

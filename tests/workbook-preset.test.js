@@ -218,8 +218,8 @@ test("workbook API enforces auth, owner-only rates/CREDIT privacy, accountant bl
   const staffCredit = await (
     await fetch(base + "/api/workbook/bookings?paymentType=CREDIT", { headers: { Cookie: staffCookie } })
   ).json();
-  assert.equal(staffCredit.rows[0].amount_paise, null);
-  assert.equal(staffCredit.rows[0].redacted, true);
+  assert.equal(staffCredit.rows.length, 0, "Cross-branch workbook bookings must not be exposed");
+  assert.equal(staffOverview.totals.totalBookings, 1);
 
   assert.equal(
     (await fetch(base + "/api/workbook/rates", { headers: { Cookie: staffCookie } })).status,

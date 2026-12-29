@@ -286,7 +286,7 @@ get('ops-form').onsubmit=async e=>{
    if(d.rateMode==='WEIGHT'&&Number(d.weightKg)<=0)throw Error('Weight must be greater than zero for weight-rate bookings.');
    if(state.row){d.expectedRevision=state.row.revision;await apiCall('bookings/'+state.row.id+'/edits',d);if(currentView(state.ticket))notice('Edit request submitted for Owner Approval.');}
    else{
-    d.clientId=crypto.randomUUID();d.capturedAt=new Date().toISOString();
+    d.clientId=window.timexUuid();d.capturedAt=new Date().toISOString();
     await queueNew({clientId:d.clientId,employeeId:state.owner,payload:d,error:''});
     if(currentView(state.ticket)){notice('Saved to device · TMP-'+d.clientId+'. '+(navigator.onLine?'Syncing now…':'Final bilty number will be assigned when online.'));await refreshQueue();}
     sync(false);

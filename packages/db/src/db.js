@@ -812,6 +812,17 @@ export function openDb(path = process.env.TIMEX_DB || 'data/timex.sqlite') {
       db.exec('COMMIT');
     }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   }
+  if(db.prepare('PRAGMA user_version').get().user_version<33){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      if(db.prepare('PRAGMA user_version').get().user_version<33)db.exec(`CREATE TABLE IF NOT EXISTS api_mutations(
+        actor_id TEXT NOT NULL REFERENCES employees(id), request_key TEXT NOT NULL,
+        route TEXT NOT NULL, fingerprint TEXT NOT NULL,response_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,PRIMARY KEY(actor_id,request_key));
+        PRAGMA user_version=33;`);
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');db.close();throw error;}
+  }
   return db;
 }
 export function hashPassword(password) {

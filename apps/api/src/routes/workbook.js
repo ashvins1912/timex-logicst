@@ -1,3 +1,4 @@
+import {mappingStatus,reconcilePending} from "../../../../packages/db/src/seed/reconcile.js";
 import { getPresetStatus, presetWorkbookOnce } from "../../../../packages/db/src/seed/preset-once.js";
 import { syncPartiesFromWorkbook, countMissingBookingParties } from "../../../../packages/db/src/seed/sync-parties.js";
 
@@ -43,10 +44,24 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
   if (!path.startsWith("/api/workbook")) return undefined;
 
   const isOwner = employee.role === "owner";
+  const branchName=isOwner?null:db.prepare("SELECT name FROM branches WHERE id=?").get(employee.branch_id)?.name;
+  const bookingScope=isOwner?"1=1":branchName?"UPPER(TRIM(source_station))=UPPER(TRIM(?))":"1=0";
+  const bookingArgs=!isOwner&&branchName?[branchName]:[];
+
+  if (path === "/api/workbook/reconciliation") {
+    if (!isOwner) throw fail(403,"Owner access required for reconciliation.");
+    if (method === "GET") return mappingStatus(db);
+    if (method === "POST") {
+      if (payload?.confirm !== true) throw fail(400,"Confirm reconciliation.");
+      return reconcilePending(db,employee,{activate:payload.activate===true,limit:100});
+    }
+  }
+
 
   // Preset status (safe summary for authenticated Owner/Admin/Staff)
   if (method === "GET" && path === "/api/workbook/status") {
     const status = getPresetStatus(db);
+    if(!isOwner)return {preset:status.preset,appliedAt:status.appliedAt,counts:{bookings:Number(db.prepare("SELECT COUNT(*) n FROM workbook_bookings WHERE "+bookingScope).get(...bookingArgs).n),coreParties:Number(db.prepare("SELECT COUNT(*) n FROM parties WHERE branch_id=?").get(employee.branch_id).n),coreBranches:branchName?1:0}};
     const counts = {
       sheets: Number(db.prepare("SELECT COUNT(*) AS n FROM workbook_sheets").get()?.n || 0),
       archivedRows: Number(db.prepare("SELECT COUNT(*) AS n FROM workbook_rows").get()?.n || 0),
@@ -77,52 +92,52 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
           SUM(CASE WHEN delivery_status<>'Delivered' THEN 1 ELSE 0 END) AS pendingCount,
           MIN(NULLIF(booking_date,'')) AS minDate,
           MAX(NULLIF(booking_date,'')) AS maxDate
-         FROM workbook_bookings`,
+         FROM workbook_bookings WHERE ${bookingScope}`,
       )
-      .get();
+      .get(...bookingArgs);
 
     const byPayment = db
       .prepare(
         `SELECT payment_type AS label, COUNT(*) AS count, COALESCE(SUM(nag),0) AS nag
-         FROM workbook_bookings GROUP BY payment_type ORDER BY count DESC`,
+         FROM workbook_bookings WHERE ${bookingScope} GROUP BY payment_type ORDER BY count DESC`,
       )
-      .all();
+      .all(...bookingArgs);
 
     const byStatus = db
       .prepare(
         `SELECT COALESCE(NULLIF(delivery_status,''),'Unknown') AS label, COUNT(*) AS count
-         FROM workbook_bookings GROUP BY label ORDER BY count DESC`,
+         FROM workbook_bookings WHERE ${bookingScope} GROUP BY label ORDER BY count DESC`,
       )
-      .all();
+      .all(...bookingArgs);
 
     const topDestinations = db
       .prepare(
         `SELECT COALESCE(NULLIF(destination,''),'Unspecified') AS label, COUNT(*) AS count, COALESCE(SUM(nag),0) AS nag
-         FROM workbook_bookings GROUP BY label ORDER BY count DESC LIMIT 12`,
+         FROM workbook_bookings WHERE ${bookingScope} GROUP BY label ORDER BY count DESC LIMIT 12`,
       )
-      .all();
+      .all(...bookingArgs);
 
     const dailyTrend = db
       .prepare(
         `SELECT booking_date AS day, COUNT(*) AS count, COALESCE(SUM(nag),0) AS nag
-         FROM workbook_bookings WHERE booking_date<>'' GROUP BY booking_date ORDER BY booking_date DESC LIMIT 20`,
+         FROM workbook_bookings WHERE ${bookingScope} AND booking_date<>'' GROUP BY booking_date ORDER BY booking_date DESC LIMIT 20`,
       )
-      .all()
+      .all(...bookingArgs)
       .reverse();
 
     const bySourceStation = db
       .prepare(
         `SELECT COALESCE(NULLIF(source_station,''),'Unspecified') AS label, COUNT(*) AS count
-         FROM workbook_bookings GROUP BY label ORDER BY count DESC`,
+         FROM workbook_bookings WHERE ${bookingScope} GROUP BY label ORDER BY count DESC`,
       )
-      .all();
+      .all(...bookingArgs);
 
-    const attendanceSummary = db
+    const attendanceSummary = isOwner ? db
       .prepare(
         `SELECT COALESCE(NULLIF(status,''),'Unknown') AS label, COUNT(*) AS count
          FROM workbook_staff_attendance GROUP BY label ORDER BY count DESC`,
       )
-      .all();
+      .all() : [];
 
     const finance = isOwner
       ? {
@@ -168,9 +183,9 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
       .prepare(
         `SELECT UPPER(TRIM(from_party)) AS label, COUNT(*) AS count, COALESCE(SUM(nag),0) AS nag,
                 SUM(CASE WHEN delivery_status='Delivered' THEN 1 ELSE 0 END) AS delivered
-         FROM workbook_bookings WHERE TRIM(from_party)<>'' GROUP BY UPPER(TRIM(from_party)) ORDER BY count DESC, label LIMIT 12`,
+         FROM workbook_bookings WHERE ${bookingScope} AND TRIM(from_party)<>'' GROUP BY UPPER(TRIM(from_party)) ORDER BY count DESC, label LIMIT 12`,
       )
-      .all()
+      .all(...bookingArgs)
       .map((r) => ({
         label: r.label,
         count: Number(r.count || 0),
@@ -181,9 +196,9 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
     const topConsignees = db
       .prepare(
         `SELECT UPPER(TRIM(to_party)) AS label, COUNT(*) AS count, COALESCE(SUM(nag),0) AS nag
-         FROM workbook_bookings WHERE TRIM(to_party)<>'' GROUP BY UPPER(TRIM(to_party)) ORDER BY count DESC, label LIMIT 12`,
+         FROM workbook_bookings WHERE ${bookingScope} AND TRIM(to_party)<>'' GROUP BY UPPER(TRIM(to_party)) ORDER BY count DESC, label LIMIT 12`,
       )
-      .all()
+      .all(...bookingArgs)
       .map((r) => ({
         label: r.label,
         count: Number(r.count || 0),
@@ -221,8 +236,8 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
     const limit = intParam(url.searchParams.get("limit"), 50, 1, 200);
     const offset = (page - 1) * limit;
 
-    const where = [];
-    const params = [];
+    const where = [bookingScope];
+    const params = [...bookingArgs];
 
     const q = (url.searchParams.get("q") || "").trim();
     if (q) {
@@ -281,6 +296,7 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
 
   // Routes + Vehicle GPS snapshots
   if (method === "GET" && path === "/api/workbook/routes") {
+    if(!isOwner)throw fail(403,"Owner access required for workbook GPS and route snapshots.");
     const routes = db
       .prepare("SELECT * FROM workbook_routes ORDER BY route, destination")
       .all();
@@ -292,6 +308,7 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
 
   // Staff attendance records
   if (method === "GET" && path === "/api/workbook/attendance") {
+    if(!isOwner)throw fail(403,"Owner access required for workbook attendance archive.");
     const page = intParam(url.searchParams.get("page"), 1, 1, 5000);
     const limit = intParam(url.searchParams.get("limit"), 50, 1, 200);
     const offset = (page - 1) * limit;
@@ -350,6 +367,7 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
 
   // List all 69 sheets
   if (method === "GET" && path === "/api/workbook/sheets") {
+    if (!isOwner) throw fail(403,"Owner access required for the raw workbook archive.");
     const sheets = db
       .prepare("SELECT * FROM workbook_sheets ORDER BY sheet_index")
       .all()
@@ -370,7 +388,7 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
   const sheetMatch = /^\/api\/workbook\/sheets\/([^/]+)$/.exec(path);
   if (method === "GET" && sheetMatch) {
     const sheetName = decodeURIComponent(sheetMatch[1]);
-    if (!isOwner && OWNER_ONLY_SHEETS.has(sheetName)) {
+    if (!isOwner) {
       throw fail(403, "Owner access required for this workbook sheet.");
     }
     const meta = db
@@ -410,8 +428,8 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
 
   // Owner/Admin: idempotently sync missing consignors/consignees and enrich party metadata
   if (method === "POST" && path === "/api/workbook/sync-parties") {
-    if (!["owner", "admin"].includes(employee.role)) {
-      throw fail(403, "Only Owner or Admin can sync parties from workbook data.");
+    if (!isOwner) {
+      throw fail(403, "Only Owner can sync company-wide parties from workbook data.");
     }
     const result = syncPartiesFromWorkbook(db);
     try {

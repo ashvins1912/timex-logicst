@@ -183,3 +183,6 @@ __pycache__/
 workbook-data.json
 **/seed/*.local.json
 
+
+# Local dependency symlinks
+node_modules

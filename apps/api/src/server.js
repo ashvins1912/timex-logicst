@@ -1,3 +1,4 @@
+import {idempotentMutation,mutationKey} from "./services/idempotency.js";
 import {SCHEMA_VERSION} from '../../../packages/db/src/schema-version.js';
 import {githubConfig,beginGithub,finishGithub,clearGithubState,readGithubChallenge,githubChallengeCookie,clearGithubChallenge,validateGithubId} from './services/github-auth.js';
 import {MAX_UPLOAD_JSON,sendAttachment} from './services/upload-policy.js';
@@ -89,7 +90,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
     }
     if(!allowedRestrictedRoute(employee,new URL(req.url,'http://localhost').pathname,req.method))throw fail(403,'This module is not available for selected-location access.');
     return {employee,raw};}
-  const files={'/upload.js':['upload.js','text/javascript; charset=utf-8'],'/track':['customer-track.html','text/html; charset=utf-8'],'/customer-track-client.js':['customer-track-client.js','text/javascript; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/operations-client.js':['operations-client.js','text/javascript; charset=utf-8'],'/manifest-client.js':['manifest-client.js','text/javascript; charset=utf-8'],'/tracking-client.js':['tracking-client.js','text/javascript; charset=utf-8'],'/accounting-client.js':['accounting-client.js','text/javascript; charset=utf-8'],'/hr-client.js':['hr-client.js','text/javascript; charset=utf-8'],'/reports-client.js':['reports-client.js','text/javascript; charset=utf-8'],'/staff-cash-client.js':['staff-cash-client.js','text/javascript; charset=utf-8'],'/vendor-client.js':['vendor-client.js','text/javascript; charset=utf-8'],'/security-client.js':['security-client.js','text/javascript; charset=utf-8'],'/assets/timex-logo.jpg':['assets/timex-logo.jpg','image/jpeg'],'/style.css':['style.css','text/css; charset=utf-8']};
+  const files={'/request-client.js':['request-client.js','text/javascript; charset=utf-8'],'/upload.js':['upload.js','text/javascript; charset=utf-8'],'/track':['customer-track.html','text/html; charset=utf-8'],'/customer-track-client.js':['customer-track-client.js','text/javascript; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/operations-client.js':['operations-client.js','text/javascript; charset=utf-8'],'/manifest-client.js':['manifest-client.js','text/javascript; charset=utf-8'],'/tracking-client.js':['tracking-client.js','text/javascript; charset=utf-8'],'/accounting-client.js':['accounting-client.js','text/javascript; charset=utf-8'],'/hr-client.js':['hr-client.js','text/javascript; charset=utf-8'],'/reports-client.js':['reports-client.js','text/javascript; charset=utf-8'],'/staff-cash-client.js':['staff-cash-client.js','text/javascript; charset=utf-8'],'/vendor-client.js':['vendor-client.js','text/javascript; charset=utf-8'],'/security-client.js':['security-client.js','text/javascript; charset=utf-8'],'/assets/timex-logo.jpg':['assets/timex-logo.jpg','image/jpeg'],'/style.css':['style.css','text/css; charset=utf-8']};
   const server=createServer(async(req,res)=>{
     const requestId=randomUUID(),started=Date.now();
     res.setHeader('X-Request-Id',requestId);
@@ -100,6 +101,9 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
     let authStage;
     try {
       const url=new URL(req.url,'http://localhost');const path=url.pathname;
+      const mutate=(actor,payload,handler)=>req.method==='POST'
+        ? idempotentMutation(db,actor,path+url.search,payload,mutationKey(req),otpSecret,handler)
+        : handler(db);
       if(req.method==='POST'&&(['cross-site','same-site'].includes(req.headers['sec-fetch-site'])||(publicOrigin&&req.headers.origin&&req.headers.origin!==publicOrigin)))throw fail(403,'Cross-site requests blocked.');
       if(req.method==='GET'&&path==='/api/security/messaging'){
         requireOwner(auth(req).employee);
@@ -221,11 +225,11 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const payload=req.method==='POST'?await body(req):null;
         const {employee}=auth(req);
         if(path==='/api/account/password')rate('password:'+employee.id,8,900);
-        const result=masterRoutes(db,employee,path,req.method,payload);return json(res,200,result,path==='/api/account/password'?{'Set-Cookie':cookie('',secure,0)}:{});
+        const result=(path==='/api/account/password'?masterRoutes(db,employee,path,req.method,payload):mutate(employee,payload,store=>masterRoutes(store,employee,path,req.method,payload)));return json(res,200,result,path==='/api/account/password'?{'Set-Cookie':cookie('',secure,0)}:{});
       }
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/(parties|vehicles|credit-rates|courier-lanes|bookings|booking-context|booking-edits)(?:\/|$)/.test(path)){
         const payload=req.method==='POST'?await body(req):null;const {employee}=auth(req);
-        return json(res,200,operationsRoutes(db,employee,path,req.method,payload,url));
+        return json(res,200,mutate(employee,payload,store=>operationsRoutes(store,employee,path,req.method,payload,url)));
       }
       const print=/^\/api\/(bilties|manifests)\/([A-Za-z0-9.]{1,32})\/pdf$/.exec(path);
       if(req.method==='GET'&&print){
@@ -242,7 +246,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       }
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/(manifests|manifest-context)(?:\/|$)/.test(path)){
         const payload=req.method==='POST'?await body(req):null;const {employee}=auth(req);
-        return json(res,200,manifestRoutes(db,employee,path,req.method,payload));
+        return json(res,200,mutate(employee,payload,store=>manifestRoutes(store,employee,path,req.method,payload)));
       }
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/tracking(?:\/|$)/.test(path)){
         const {employee}=auth(req);
@@ -252,7 +256,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         if(isDelivery){await compressUpload(payload,true);await verifyDocumentScan(payload,true);}
         // Recheck the session after the potentially large upload.
         const actor=auth(req).employee;
-        const result=trackingRoutes(db,actor,path,req.method,payload,url);
+        const result=mutate(actor,payload,store=>trackingRoutes(store,actor,path,req.method,payload,url));
         if(req.method==='GET'&&path.endsWith('/pod')){
           const extension={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.pod_type];
           return sendAttachment(req,res,result.pod_bytes,'timex-pod-'+path.split('/')[3]+'.'+extension);
@@ -271,7 +275,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/accounts(?:\/|$)/.test(path)){
         const {employee}=auth(req);if(employee.must_change_password||!['owner','accountant'].includes(employee.role))throw fail(403,'Accounting permission denied.');
         const payload=req.method==='POST'?await body(req,32768):null;
-        return json(res,200,accountingRoutes(db,auth(req).employee,path,req.method,payload,url));
+        return json(res,200,mutate(auth(req).employee,payload,store=>accountingRoutes(store,auth(req).employee,path,req.method,payload,url)));
       }
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/hr(?:\/|$)/.test(path)){
         const {employee}=auth(req);if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
@@ -279,7 +283,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const upload=req.method==='POST'&&/\/documents(?:\/\d+)?$/.test(path);if(upload)rate('hr-upload:'+employee.id,20,60);
         const payload=req.method==='POST'?await body(req,upload?MAX_UPLOAD_JSON:16384):null;
         if(upload){await compressUpload(payload);await verifyDocumentScan(payload);}
-        const result=hrRoutes(db,auth(req).employee,path,req.method,payload,url);
+        const result=mutate(auth(req).employee,payload,store=>hrRoutes(store,auth(req).employee,path,req.method,payload,url));
         if(result.attachment)return sendAttachment(req,res,result.attachment,'timex-hr-'+result.id+'.'+({'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.mime]));
         if(req.method==='GET'&&path.endsWith('/pdf')){rate('print:'+employee.id,60,60);const bytes=await renderPdf('salary','a4',result);hrRoutes(db,auth(req).employee,path,req.method,null,url);res.writeHead(200,{'Content-Type':'application/pdf','Content-Length':bytes.length,'Cache-Control':'no-store','Content-Disposition':'inline; filename="timex-salary-'+result.slip.id+'.pdf"'});return res.end(bytes);}
         if(req.method==='POST'&&result.whatsappQueueId){result.whatsapp=await sendSalaryMessage(result.whatsappQueueId);delete result.whatsappQueueId;}
@@ -288,12 +292,12 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/vendors(?:\/|$)/.test(path)){
         const {employee}=auth(req);if(employee.role!=='owner'||employee.must_change_password)throw fail(403,'Vendor payment is Owner only.');
         const payload=req.method==='POST'?await body(req,32768):null;
-        return json(res,200,vendorRoutes(db,auth(req).employee,path,req.method,payload,url));
+        return json(res,200,mutate(auth(req).employee,payload,store=>vendorRoutes(store,auth(req).employee,path,req.method,payload,url)));
       }
       if((req.method==='GET'||req.method==='POST')&&/^\/api\/staff-cash(?:\/|$)/.test(path)){
         auth(req);
         const payload=req.method==='POST'?await body(req,8192):null;
-        return json(res,200,staffCashRoutes(db,auth(req).employee,path,req.method,payload,url));
+        return json(res,200,(()=>{const actor=auth(req).employee;return mutate(actor,payload,store=>staffCashRoutes(store,actor,path,req.method,payload,url));})());
       }
       if(req.method==='GET'&&['/api/reports/context','/api/reports','/api/reports/csv','/api/reports/pdf'].includes(path)){
         const {employee}=auth(req);if(path.endsWith('/context'))return json(res,200,reportsContext(db,employee));
@@ -336,7 +340,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
           rate('backup-download:'+employee.id,8,3600);const {file,size}=await backups.getFile(match[1]);try{const actor=auth(req).employee;requireOwner(actor);securityAudit(db,actor.id,'backup_downloaded',match[1]);res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+match[1]+'"','Cache-Control':'no-store','Content-Length':size});await pipeline(file.createReadStream({autoClose:false}),res);}finally{await file.close().catch(()=>{});}return;
         }
         const payload=req.method==='POST'?await body(req):null;
-        return json(res,200,securityRoutes(db,auth(req).employee,path,req.method,payload,url));
+        return json(res,200,mutate(auth(req).employee,payload,store=>securityRoutes(store,auth(req).employee,path,req.method,payload,url)));
       }
       if(req.method==='GET'&&path==='/api/dashboard'){
         const {employee}=auth(req);
@@ -374,9 +378,9 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
           let wbWhere='1=1',wbArgs=[];
           if(selectedBranch){
             const bName=String(selectedBranch.name||'').trim().toUpperCase();
-            if(bName==='JABALPUR'){wbWhere="(UPPER(TRIM(source_station))=? OR TRIM(source_station)='')";wbArgs=[bName];}
-            else{wbWhere='UPPER(TRIM(source_station))=?';wbArgs=[bName];}
+            wbWhere='UPPER(TRIM(source_station))=?';wbArgs=[bName];
           }
+          wbWhere+=' AND NOT EXISTS (SELECT 1 FROM migration_booking_ids l WHERE l.source_booking_id=workbook_bookings.booking_id)';
           try{
             const wt=db.prepare(`SELECT COUNT(*) total,COALESCE(SUM(nag),0) nag,SUM(CASE WHEN delivery_status='Delivered' THEN 1 ELSE 0 END) delivered,SUM(CASE WHEN delivery_status<>'Delivered' THEN 1 ELSE 0 END) pending,MAX(NULLIF(booking_date,'')) max_date FROM workbook_bookings WHERE ${wbWhere}`).get(...wbArgs);
             wbTotals={total:Number(wt?.total||0),nag:Number(wt?.nag||0),delivered:Number(wt?.delivered||0),pending:Number(wt?.pending||0)};
@@ -412,7 +416,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const trend=[...trendMap.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([day,count])=>({day,count}));
 
         const recent=[
-          ...liveRecentRows.map(r=>({bilty_no:String(r.bilty_no),destination:r.destination,nag:Number(r.nag||0),status:r.status,booked_on:r.booked_on,payment_type:r.payment_type||'',consignor:r.consignor||'',source:'live'})),
+          ...liveRecentRows.map(r=>({bilty_no:r.bilty_no,destination:r.destination,nag:Number(r.nag||0),status:r.status,booked_on:r.booked_on,payment_type:r.payment_type||'',consignor:r.consignor||'',source:'live'})),
           ...wbRecentRows.map(r=>({bilty_no:String(r.bilty_no),destination:r.destination,nag:Number(r.nag||0),status:r.status,booked_on:r.booked_on,payment_type:r.payment_type||'',consignor:r.consignor||'',source:'workbook'})),
         ].sort((a,b)=>String(b.booked_on||'').localeCompare(String(a.booked_on||''))||(a.source==='live'?-1:1)).slice(0,8);
 
@@ -443,9 +447,9 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         }
         const topDestinations=[...dMap.values()].sort((a,b)=>b.count-a.count).slice(0,8);
 
-        const totalParties=Number(db.prepare('SELECT COUNT(*) AS n FROM parties').get()?.n||0);
+        const totalParties=Number((employee.role==='owner'?db.prepare('SELECT COUNT(*) AS n FROM parties').get():db.prepare('SELECT COUNT(*) AS n FROM parties WHERE branch_id=?').get(employee.branch_id))?.n||0);
         const branchParties=selectedBranch?Number(db.prepare('SELECT COUNT(*) AS n FROM parties WHERE branch_id=? AND active=1').get(selectedBranch.id)?.n||0):totalParties;
-        const missingFromBookings=(!isLocScoped&&['owner','admin'].includes(employee.role)&&wbTotals.total>0)?countMissingBookingParties(db):0;
+        const missingFromBookings=(!isLocScoped&&employee.role==='owner'&&wbTotals.total>0)?countMissingBookingParties(db):0;
         const partySummary={totalParties,branchParties,missingFromBookings};
 
         return json(res,200,{employee,branches,totals,trend,trendDate,trendFallback,recent,topConsignors,paymentSummary,topDestinations,partySummary,workbookPreset,date,locationScoped:isLocScoped});
@@ -461,7 +465,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
         const payload=req.method==='POST'?await body(req,20*1024*1024):null;
-        const result=workbookRoutes(db,employee,req.method,path,url,payload);
+        const result=mutate(employee,payload,store=>workbookRoutes(store,employee,req.method,path,url,payload));
         if(result!==undefined)return json(res,200,result);
       }
       if(req.method==='POST'&&path==='/api/integrations/wheelseye/webhook'){
@@ -473,7 +477,8 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
         const payload=req.method==='POST'?await body(req,2*1024*1024):null;
-        const result=await wheelseyeRoutes(db,employee,req.method,path,url,payload,wheelseyeFetch,{secretKey:otpSecret,publicOrigin});
+        const execute=store=>wheelseyeRoutes(store,employee,req.method,path,url,payload,wheelseyeFetch,{secretKey:otpSecret,publicOrigin});
+        const result=await (req.method==='POST'&&!['/api/integrations/wheelseye/sync','/api/integrations/wheelseye/credentials'].includes(path)?mutate(employee,payload,execute):execute(db));
         if(result!==undefined)return json(res,200,result);
       }
       if(path.startsWith('/api/migrations')){

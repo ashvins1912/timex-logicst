@@ -243,6 +243,15 @@ export const migrations=[{from:28,to:29,description:'Branch accounting period lo
 }},{from:31,to:32,description:'Encrypted DB-stored WheelsEye API and webhook credentials',async apply(query){
  await query(`ALTER TABLE wheelseye_config ADD COLUMN IF NOT EXISTS api_token_enc TEXT NOT NULL DEFAULT '';
  ALTER TABLE wheelseye_config ADD COLUMN IF NOT EXISTS webhook_token_enc TEXT NOT NULL DEFAULT '';`);
+}},{from:32,to:33,description:'Atomic API mutation idempotency and workbook revision tracking',async apply(query){
+ await query(`CREATE TABLE IF NOT EXISTS api_mutations(
+  actor_id TEXT NOT NULL REFERENCES employees(id),request_key TEXT NOT NULL,route TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,response_json TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(actor_id,request_key));
+  `);
+ for (const table of ['workbook_sheets','workbook_rows','workbook_routes','workbook_vehicle_gps','workbook_staff_attendance','workbook_billing_rates','workbook_cash_deposits','wheelseye_sync_log','sql_migrations_log']) {
+   await query('DROP TRIGGER IF EXISTS changed ON '+table);
+   await query('CREATE TRIGGER changed AFTER INSERT OR UPDATE OR DELETE ON '+table+' FOR EACH STATEMENT EXECUTE FUNCTION timex_changed()');
+ }
 }}];
 export async function upgradeSchema(query,version){
  if(!Number.isInteger(version)||version<28||version>SCHEMA_VERSION)throw Error('Unsupported PostgreSQL schema version');
