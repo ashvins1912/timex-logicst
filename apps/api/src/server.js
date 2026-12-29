@@ -384,8 +384,8 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(path.startsWith('/api/migrations')){
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
-        const payload=req.method==='POST'?await body(req,6*1024*1024):null;
-        const result=migrationsRoutes(db,employee,req.method,path,url,payload);
+        const payload=req.method==='POST'?await body(req,8*1024*1024):null;
+        const result=await migrationsRoutes(db,employee,req.method,path,url,payload);
         if(result&&result._rawSql){
           const snap=result._rawSql;
           res.writeHead(200,{

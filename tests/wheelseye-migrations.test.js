@@ -345,3 +345,110 @@ test("WheelsEye integration, webhook, workbook GPS import, SQL snapshots, dry-ru
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM workbook_rows").get().n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM employees WHERE role='owner'").get().n, 1);
 });
+
+test("Admin UI one-time seed API handles gzipped JSON upload, idempotency lock, RBAC, invalid input, and audit log", async (t) => {
+  const { gzipSync } = await import("node:zlib");
+  const db = openDb(":memory:");
+  const branchId = db
+    .prepare("INSERT INTO branches(code,name) VALUES('HUB','Hub') RETURNING id")
+    .get().id;
+  const pwd = "StrongTestPassword!123";
+  const hash = hashPassword(pwd);
+  db.prepare(
+    "INSERT INTO employees(id,name,password_hash,otp_destination,role,branch_id,active) VALUES('ADMIN-1','Admin',?,'admin@example.invalid','admin',?,1)",
+  ).run(hash, branchId);
+  db.prepare(
+    "INSERT INTO employees(id,name,password_hash,otp_destination,role,branch_id,active) VALUES('STAFF-1','Staff',?,'staff@example.invalid','staff',?,1)",
+  ).run(hash, branchId);
+
+  const otpMap = new Map();
+  const server = makeServer({
+    db,
+    secure: false,
+    deliverOtp: async (dest, code) => {
+      otpMap.set(dest.startsWith("admin") ? "ADMIN-1" : "STAFF-1", code);
+      return { accepted: true };
+    },
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = "http://127.0.0.1:" + server.address().port;
+
+  const adminCookie = await signIn(base, otpMap, "ADMIN-1", pwd);
+  const staffCookie = await signIn(base, otpMap, "STAFF-1", pwd);
+
+  // Staff blocked from seed status and action
+  assert.equal(
+    (await fetch(base + "/api/migrations/seed/status", { headers: { Cookie: staffCookie } })).status,
+    403,
+  );
+  assert.equal(
+    (
+      await fetch(base + "/api/migrations/seed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: staffCookie },
+        body: "{}",
+      })
+    ).status,
+    403,
+  );
+
+  // Initially not seeded
+  const s0 = await (
+    await fetch(base + "/api/migrations/seed/status", { headers: { Cookie: adminCookie } })
+  ).json();
+  assert.equal(s0.preset, false);
+
+  // Reject invalid upload
+  const bad = await fetch(base + "/api/migrations/seed", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: adminCookie },
+    body: JSON.stringify({ filename: "bad.txt", contentBase64: Buffer.from("nope").toString("base64") }),
+  });
+  assert.equal(bad.status, 400);
+
+  // Admin seeds via gzipped JSON upload
+  const bundle = {
+    schema: "timex-workbook-extract-v1",
+    sourceFile: "AdminUpload.json",
+    sourceSha256: "0123456789abcdef",
+    extractedAt: "2026-12-29T00:00:00Z",
+    sheetCount: 1,
+    sheetsMeta: [
+      { index: 1, name: "Route Mapping", state: "visible", isRender: false, headers: ["Destination", "Route"], rowCount: 1 },
+    ],
+    sheets: {
+      "Route Mapping": [
+        { Destination: "WAIDHAN", "Canonical Destination": "WAIDHAN", Route: "WAIDHAN ROUTE" },
+      ],
+    },
+  };
+  const gz = gzipSync(Buffer.from(JSON.stringify(bundle))).toString("base64");
+  const r1 = await (
+    await fetch(base + "/api/migrations/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie },
+      body: JSON.stringify({ filename: "AdminUpload.json.gz", contentBase64: gz, gzipped: true }),
+    })
+  ).json();
+  assert.equal(r1.skipped, false);
+  assert.equal(r1.preset, true);
+  assert.equal(r1.summary.routes, 1);
+
+  // Second click skips safely (idempotent)
+  const r2 = await (
+    await fetch(base + "/api/migrations/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: adminCookie },
+      body: JSON.stringify({ filename: "AdminUpload.json.gz", contentBase64: gz, gzipped: true }),
+    })
+  ).json();
+  assert.equal(r2.skipped, true);
+  assert.equal(r2.reason, "already_preset");
+
+  // Recorded in sql_migrations_log
+  const log = db.prepare("SELECT status, actor_id FROM sql_migrations_log ORDER BY id DESC LIMIT 1").get();
+  assert.equal(log.status, "applied");
+  assert.equal(log.actor_id, "ADMIN-1");
+});
+

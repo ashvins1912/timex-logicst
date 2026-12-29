@@ -1,12 +1,51 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { api } from "../api/client";
 
 const fmtNum = (n) => new Intl.NumberFormat("en-IN").format(Number(n) || 0);
 
+function bytesToBase64(uint8) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < uint8.length; i += chunk) {
+    binary += String.fromCharCode(...uint8.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function encodeSeedFile(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const isAlreadyGz = /\.gz$/i.test(file.name);
+  // Gzip JSON files in browser when supported to stay well under serverless body limits
+  if (!isAlreadyGz && /\.json$/i.test(file.name) && typeof CompressionStream === "function") {
+    try {
+      const cs = new CompressionStream("gzip");
+      const stream = new Blob([buf]).stream().pipeThrough(cs);
+      const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+      return {
+        filename: file.name + ".gz",
+        contentBase64: bytesToBase64(compressed),
+        gzipped: true,
+        size: compressed.byteLength,
+      };
+    } catch {}
+  }
+  return {
+    filename: file.name,
+    contentBase64: bytesToBase64(buf),
+    gzipped: isAlreadyGz,
+    size: buf.byteLength,
+  };
+}
+
 export default function MigrationsHub({ employee, revision }) {
   const isOwner = employee?.role === "owner";
-  const [tab, setTab] = useState("overview");
+  const [tab, setTab] = useState("seed");
   const [status, setStatus] = useState(null);
+  const [seedStatus, setSeedStatus] = useState(null);
+  const [seedFile, setSeedFile] = useState(null);
+  const [seedResult, setSeedResult] = useState(null);
+  const fileInputRef = useRef(null);
+
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -26,7 +65,12 @@ export default function MigrationsHub({ employee, revision }) {
   const load = useCallback(async () => {
     setErr("");
     try {
-      setStatus(await api("migrations/status"));
+      const [st, ss] = await Promise.all([
+        api("migrations/status"),
+        api("migrations/seed/status"),
+      ]);
+      setStatus(st);
+      setSeedStatus(ss);
     } catch (e) {
       setErr(e.message);
     }
@@ -35,6 +79,74 @@ export default function MigrationsHub({ employee, revision }) {
   useEffect(() => {
     load();
   }, [load, revision]);
+
+  async function verifySeedStatus() {
+    setBusy(true);
+    setErr("");
+    setMsg("");
+    try {
+      const ss = await api("migrations/seed/status");
+      setSeedStatus(ss);
+      setMsg(
+        ss.preset
+          ? `Verified: Preset locked (${fmtNum(ss.rowCount)} rows across ${ss.sheetCount} sheets).`
+          : "Verified: Database has not been seeded yet.",
+      );
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runSeedUpload(e) {
+    e.preventDefault();
+    if (!seedFile) {
+      setErr("Choose a .xlsx, .json, or .json.gz workbook file first.");
+      return;
+    }
+    setBusy(true);
+    setErr("");
+    setMsg("");
+    setSeedResult(null);
+    try {
+      const encoded = await encodeSeedFile(seedFile);
+      if (encoded.size > 4 * 1024 * 1024) {
+        throw new Error("File exceeds the 4 MB upload limit. Compress as .json.gz or run via CLI.");
+      }
+      const res = await api("migrations/seed", {
+        filename: encoded.filename,
+        contentBase64: encoded.contentBase64,
+        gzipped: encoded.gzipped,
+      });
+      setSeedResult(res);
+      setMsg(res.message || (res.skipped ? "Already seeded once." : "Seed completed."));
+      setSeedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runServerSeed() {
+    setBusy(true);
+    setErr("");
+    setMsg("");
+    setSeedResult(null);
+    try {
+      const res = await api("migrations/seed", { useServerFile: true });
+      setSeedResult(res);
+      setMsg(res.message || (res.skipped ? "Already seeded once." : "Seed completed."));
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function runPreflight() {
     setBusy(true);
@@ -135,6 +247,8 @@ export default function MigrationsHub({ employee, revision }) {
   const counts = status?.tableCounts || {};
   const warnings = status?.warnings || [];
   const history = status?.history || [];
+  const isSeeded = Boolean(seedStatus?.preset);
+  const activeSummary = seedResult?.summary || seedStatus?.summary || null;
 
   return (
     <section id="migrations-hub">
@@ -143,12 +257,17 @@ export default function MigrationsHub({ employee, revision }) {
           <p className="eyebrow">DEPLOYMENT &amp; DATABASE OPS</p>
           <h1>Deploy &amp; SQL Migrations</h1>
           <p className="muted">
-            Control Retain vs. Fresh deployment mode, export idempotent SQL snapshots, validate integrity, and run safe migrations.
+            Run one-time workbook seeding, control Retain vs. Fresh deploy mode, export SQL snapshots, and validate migrations.
           </p>
         </div>
-        <button type="button" className="secondary" disabled={busy} onClick={runPreflight}>
-          Run Pre-Flight Check
-        </button>
+        <div className="wb-head-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={verifySeedStatus}>
+            Verify Seed Status
+          </button>
+          <button type="button" className="secondary" disabled={busy} onClick={runPreflight}>
+            Run Pre-Flight Check
+          </button>
+        </div>
       </div>
 
       {msg && <p className="master-message" role="status">{msg}</p>}
@@ -156,6 +275,12 @@ export default function MigrationsHub({ employee, revision }) {
 
       {status && (
         <div className="wb-status-strip">
+          <span>
+            <strong>Seed Lock:</strong>{" "}
+            <span className={"record-status " + (isSeeded ? "is-active" : "is-inactive")}>
+              {isSeeded ? "Seeded & Locked" : "Not Seeded Yet"}
+            </span>
+          </span>
           <span>
             <strong>Deploy Mode:</strong>{" "}
             <span className="wb-chip">
@@ -171,7 +296,6 @@ export default function MigrationsHub({ employee, revision }) {
             </span>
           </span>
           <span><strong>FK Violations:</strong> {status.fkViolations}</span>
-          <span><strong>Preset Locked:</strong> {status.preset?.preset ? "Yes" : "No"}</span>
         </div>
       )}
 
@@ -185,6 +309,7 @@ export default function MigrationsHub({ employee, revision }) {
 
       <div className="wb-tabs" role="tablist" aria-label="Migration views">
         {[
+          ["seed", isSeeded ? "One-Time Seed (Locked)" : "One-Time Seed"],
           ["overview", "SQL Snapshots"],
           ["tables", "Table Counts"],
           ...(isOwner ? [["runner", "SQL Migration Runner"], ["fresh", "Fresh Deployment Reset"]] : []),
@@ -202,6 +327,135 @@ export default function MigrationsHub({ employee, revision }) {
           </button>
         ))}
       </div>
+
+      {tab === "seed" && (
+        <div className="wb-stack">
+          <section className="panel">
+            <div className="panel-head wb-sheet-head">
+              <div>
+                <h2>One-Time Workbook Database Seed</h2>
+                <p className="muted">
+                  Extract and push all sheets from <code>TimeX_To-Pay_Booking_Test.xlsx</code> (or extracted <code>.json</code> / <code>.json.gz</code>) directly into the active{" "}
+                  <strong>{seedStatus?.dialect || status?.dialect || "database"}</strong>. Protected by an atomic one-time lock so it never duplicates or overwrites existing records.
+                </p>
+              </div>
+              <span className={"record-status " + (isSeeded ? "is-active" : "is-inactive")}>
+                {isSeeded ? "Preset Applied Once" : "Ready to Seed"}
+              </span>
+            </div>
+
+            {isSeeded ? (
+              <div className="notice" role="status">
+                <strong>Seed locked:</strong> Applied from <code>{seedStatus.sourceFile}</code> on{" "}
+                {seedStatus.appliedAt?.slice(0, 19).replace("T", " ")} UTC by{" "}
+                <strong>{seedStatus.appliedBy}</strong> (SHA-256:{" "}
+                <code>{(seedStatus.sourceSha256 || "").slice(0, 16)}…</code>).
+                Re-running the seed button will safely skip without duplicating data.
+              </div>
+            ) : null}
+
+            <form className="form-grid" onSubmit={runSeedUpload}>
+              <label>
+                Workbook File (.xlsx, .json, .json.gz)
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".xlsx,.json,.gz,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/json,application/gzip"
+                  onChange={(e) => setSeedFile(e.target.files?.[0] || null)}
+                  disabled={busy || isSeeded}
+                />
+              </label>
+              <label>
+                Preset Lock Key
+                <input
+                  readOnly
+                  value={seedStatus?.presetKey || "timex-topay-workbook-v1"}
+                />
+              </label>
+              <div className="form-actions wb-head-actions">
+                <button
+                  id="run-one-time-seed"
+                  type="submit"
+                  className="primary"
+                  disabled={busy || isSeeded || !seedFile}
+                >
+                  {busy ? "Seeding…" : isSeeded ? "Already Seeded (Locked)" : "Run One-Time Seed"}
+                </button>
+                {seedStatus?.serverFileAvailable && !isSeeded && (
+                  <button
+                    id="run-server-seed"
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={runServerSeed}
+                  >
+                    Seed from Server File
+                  </button>
+                )}
+              </div>
+            </form>
+          </section>
+
+          {activeSummary && (
+            <section className="panel">
+              <h2>Preset Summary</h2>
+              <div className="metrics wb-metrics">
+                <article className="metric">
+                  <div className="metric-top">Sheets Cataloged</div>
+                  <strong>{fmtNum(activeSummary.sheets)}</strong>
+                  <small>Operational &amp; render snapshots</small>
+                </article>
+                <article className="metric">
+                  <div className="metric-top">Archived Rows</div>
+                  <strong>{fmtNum(activeSummary.archivedRows)}</strong>
+                  <small>Lossless raw row archive</small>
+                </article>
+                <article className="metric">
+                  <div className="metric-top">To-Pay Bookings</div>
+                  <strong>{fmtNum(activeSummary.bookings)}</strong>
+                  <small>Normalized bookings register</small>
+                </article>
+                <article className="metric">
+                  <div className="metric-top">Attendance Rows</div>
+                  <strong>{fmtNum(activeSummary.attendance)}</strong>
+                  <small>Staff attendance history</small>
+                </article>
+                <article className="metric">
+                  <div className="metric-top">Routes / GPS</div>
+                  <strong>{fmtNum(activeSummary.routes)} / {fmtNum(activeSummary.vehicleGps)}</strong>
+                  <small>Route map &amp; GPS snapshots</small>
+                </article>
+                <article className="metric">
+                  <div className="metric-top">Billing Rates</div>
+                  <strong>{fmtNum(activeSummary.billingRates)}</strong>
+                  <small>Rates &amp; courier minimums</small>
+                </article>
+                <article className="metric">
+                  <div className="metric-top">Cash Deposits</div>
+                  <strong>{fmtNum(activeSummary.cashDeposits)}</strong>
+                  <small>Staff deposit records</small>
+                </article>
+                <article className="metric">
+                  <div className="metric-top">Core Masters</div>
+                  <strong>{fmtNum(activeSummary.coreParties)}</strong>
+                  <small>
+                    {fmtNum(activeSummary.coreBranches)} branches · {fmtNum(activeSummary.coreVehicles)} vehicles
+                  </small>
+                </article>
+              </div>
+              {Array.isArray(activeSummary.duplicateBiltyNotes) &&
+                activeSummary.duplicateBiltyNotes.length > 0 && (
+                  <p className="muted">
+                    Flagged duplicate bilty numbers preserved safely by unique Booking ID:{" "}
+                    {activeSummary.duplicateBiltyNotes
+                      .map((d) => `${d.bilty} (${d.ids.join(", ")})`)
+                      .join(" · ")}
+                  </p>
+                )}
+            </section>
+          )}
+        </div>
+      )}
 
       {tab === "overview" && (
         <div className="wb-stack">
@@ -376,7 +630,7 @@ export default function MigrationsHub({ employee, revision }) {
 
       {tab === "history" && (
         <section className="panel">
-          <h2>Migration Audit History</h2>
+          <h2>Migration &amp; Seed Audit History</h2>
           <div className="table-wrap">
             <table>
               <thead>
@@ -386,7 +640,7 @@ export default function MigrationsHub({ employee, revision }) {
                   <th>Name</th>
                   <th>Mode</th>
                   <th>Status</th>
-                  <th>Stmts</th>
+                  <th>Rows/Stmts</th>
                   <th>Checksum</th>
                   <th>Actor</th>
                 </tr>
@@ -416,7 +670,7 @@ export default function MigrationsHub({ employee, revision }) {
               </tbody>
             </table>
           </div>
-          {!history.length && <p className="empty">No SQL migrations executed yet.</p>}
+          {!history.length && <p className="empty">No SQL migrations or seeds executed yet.</p>}
         </section>
       )}
     </section>

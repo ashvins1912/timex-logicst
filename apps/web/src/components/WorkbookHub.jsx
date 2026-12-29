@@ -690,8 +690,9 @@ function SheetsTab() {
   );
 }
 
-export default function WorkbookHub({ employee, revision }) {
+export default function WorkbookHub({ employee, revision, go }) {
   const isOwner = employee?.role === "owner";
+  const canSeed = ["owner", "admin"].includes(employee?.role);
   const [tab, setTab] = useState("overview");
   const [status, setStatus] = useState(null);
   const [overview, setOverview] = useState(null);
@@ -725,10 +726,16 @@ export default function WorkbookHub({ employee, revision }) {
             One-time preset import from TimeX To-Pay Booking workbook. Never duplicated on restart.
           </p>
         </div>
-        {status?.preset && (
+        {status?.preset ? (
           <span className="record-status is-active wb-lock-badge">
             Preset Locked · {fmtNum(status.counts?.archivedRows)} rows
           </span>
+        ) : (
+          canSeed && go && (
+            <button type="button" className="primary" onClick={() => go("Deploy & Migrations")}>
+              Seed Database
+            </button>
+          )
         )}
       </div>
 
@@ -736,9 +743,14 @@ export default function WorkbookHub({ employee, revision }) {
 
       {status && !status.preset && (
         <div className="notice" role="status">
-          No workbook preset has been applied yet. Run{" "}
-          <code>npm run db:seed -- /path/to/TimeX_To-Pay_Booking_Test.xlsx</code>{" "}
-          once from the server CLI to populate the database.
+          No workbook preset has been applied yet.{" "}
+          {canSeed && go ? (
+            <button type="button" className="secondary small-button" onClick={() => go("Deploy & Migrations")}>
+              Open One-Time Seed Operation
+            </button>
+          ) : (
+            <span>Ask an Owner or Admin to run the one-time seed operation.</span>
+          )}
         </div>
       )}
 

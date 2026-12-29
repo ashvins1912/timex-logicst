@@ -133,7 +133,7 @@ function Workspace({ employee, toggle, revision, warning }) {
               <Masters key={page} {...{ employee, page, revision }} />
             )}
             {page === "Workbook Data" && (
-              <WorkbookHub {...{ employee, revision }} />
+              <WorkbookHub {...{ employee, revision, go }} />
             )}
             {page === "Fleet & GPS" && (
               <FleetGpsHub {...{ employee, revision }} />
