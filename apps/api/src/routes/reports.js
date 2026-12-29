@@ -32,27 +32,92 @@ const phase=`CASE WHEN c.status='Delivered' THEN 'Delivered'
  WHEN r.item_id IS NOT NULL AND (r.received_nag<c.nag OR r.damaged_nag>0) AND r.resolved_at IS NULL THEN 'Exception open'
  WHEN i.inscan_at IS NOT NULL THEN 'Pending delivery' ELSE c.status END`;
 const bookingFrom=`FROM consignments c JOIN branches b ON b.id=c.branch_id LEFT JOIN booking_details d ON d.consignment_id=c.id LEFT JOIN manifest_items i ON i.consignment_id=c.id AND i.released=0 LEFT JOIN shipment_receipts r ON r.item_id=i.id`;
+function workbookBranchFilter(db,ctx){
+ if(ctx.branch===null)return {sql:'1=1',args:[],labelMap:null};
+ const b=db.prepare('SELECT id,code,name FROM branches WHERE id=?').get(ctx.branch);
+ if(!b)return {sql:'1=0',args:[],labelMap:null};
+ const name=String(b.name||'').trim().toUpperCase();
+ if(name==='JABALPUR')return {sql:"(UPPER(TRIM(source_station))=? OR TRIM(source_station)='')",args:[name],branchLabel:b.code+' · '+b.name};
+ return {sql:'UPPER(TRIM(source_station))=?',args:[name],branchLabel:b.code+' · '+b.name};
+}
 function bookingReport(db,ctx,type){
+ const isLocScoped=restricted(ctx.access);
  const w=scopedWhere(where(ctx,'c.booked_on','c.branch_id'),outgoingPredicate(ctx.access));
- let group,label,columns,chartLabel,chartValue='bilties',note='Booked during the selected dates. Status is the current shipment status, not historical as-of status.';
- let select;
+ let columns,chartLabel,chartValue='bilties',note='Booked during the selected dates. Status is the current shipment status, not historical as-of status.';
  if(type==='bookings'){
-  group='c.booked_on,b.id';select=`c.booked_on day,${branchName} branch`;columns=[dateCol,branchCol,count,nag,weight];chartLabel='day';
- }else if(type==='status'){
-  group='b.id,phase';select=`${branchName} branch,${phase} phase`;columns=[branchCol,col('phase','Current status'),count,nag,weight];chartLabel='phase';
- }else if(type==='payments'){
-  group="b.id,COALESCE(d.payment_mode,'Legacy')";select=`${branchName} branch,COALESCE(d.payment_mode,'Legacy') payment_mode`;columns=[branchCol,col('payment_mode','Payment mode'),count,nag,weight];chartLabel='payment_mode';
+  const liveRows=rows(db,`SELECT c.booked_on day,${branchName} branch,COUNT(*) bilties,COALESCE(SUM(c.nag),0) nag,COALESCE(SUM(c.weight_grams),0) grams ${bookingFrom} WHERE ${w.sql} GROUP BY c.booked_on,b.id ORDER BY day,b.name`,w.args);
+  columns=[dateCol,branchCol,count,nag,weight];chartLabel='day';
+  if(isLocScoped)return {columns,rows:liveRows,chartLabel,chartValue,note};
+  const map=new Map();
+  const add=(day,branch,b,n,g)=>{const k=day+'|'+branch;const prev=map.get(k)||{day,branch,bilties:0,nag:0,grams:0};prev.bilties+=Number(b||0);prev.nag+=Number(n||0);prev.grams+=Number(g||0);map.set(k,prev);};
+  for(const r of liveRows)add(r.day,r.branch,r.bilties,r.nag,r.grams);
+  const bMap=new Map(db.prepare('SELECT code,name FROM branches').all().map(b=>[String(b.name).toUpperCase(),b.code+' · '+b.name]));
+  const wf=workbookBranchFilter(db,ctx);
+  try{
+   const wbRows=rows(db,`SELECT booking_date day,UPPER(TRIM(source_station)) station,COUNT(*) bilties,COALESCE(SUM(nag),0) nag,COALESCE(SUM(weight_kg),0) weight_kg FROM workbook_bookings WHERE booking_date BETWEEN ? AND ? AND ${wf.sql} GROUP BY booking_date,UPPER(TRIM(source_station))`,[ctx.from,ctx.to,...wf.args]);
+   for(const r of wbRows){const bLabel=wf.branchLabel||bMap.get(r.station||'JABALPUR')||bMap.get('JABALPUR')||r.station||'Unassigned';add(r.day,bLabel,r.bilties,r.nag,Math.round(Number(r.weight_kg||0)*1000));}
+   if(wbRows.length)note+=' Includes seeded workbook bookings.';
+  }catch{}
+  return {columns,rows:[...map.values()].sort((a,b)=>a.day.localeCompare(b.day)||a.branch.localeCompare(b.branch)),chartLabel,chartValue,note};
+ }
+ if(type==='status'){
+  const liveRows=rows(db,`SELECT ${branchName} branch,${phase} phase,COUNT(*) bilties,COALESCE(SUM(c.nag),0) nag,COALESCE(SUM(c.weight_grams),0) grams ${bookingFrom} WHERE ${w.sql} GROUP BY b.id,phase ORDER BY b.name,bilties DESC`,w.args);
+  columns=[branchCol,col('phase','Current status'),count,nag,weight];chartLabel='phase';
+  if(isLocScoped)return {columns,rows:liveRows,chartLabel,chartValue,note};
+  const map=new Map();
+  const add=(branch,ph,b,n,g)=>{const k=branch+'|'+ph;const prev=map.get(k)||{branch,phase:ph,bilties:0,nag:0,grams:0};prev.bilties+=Number(b||0);prev.nag+=Number(n||0);prev.grams+=Number(g||0);map.set(k,prev);};
+  for(const r of liveRows)add(r.branch,r.phase,r.bilties,r.nag,r.grams);
+  const bMap=new Map(db.prepare('SELECT code,name FROM branches').all().map(b=>[String(b.name).toUpperCase(),b.code+' · '+b.name]));
+  const wf=workbookBranchFilter(db,ctx);
+  try{
+   const wbRows=rows(db,`SELECT UPPER(TRIM(source_station)) station,CASE WHEN delivery_status='Delivered' THEN 'Delivered' ELSE 'Pending delivery' END phase,COUNT(*) bilties,COALESCE(SUM(nag),0) nag,COALESCE(SUM(weight_kg),0) weight_kg FROM workbook_bookings WHERE booking_date BETWEEN ? AND ? AND ${wf.sql} GROUP BY UPPER(TRIM(source_station)),CASE WHEN delivery_status='Delivered' THEN 'Delivered' ELSE 'Pending delivery' END`,[ctx.from,ctx.to,...wf.args]);
+   for(const r of wbRows){const bLabel=wf.branchLabel||bMap.get(r.station||'JABALPUR')||bMap.get('JABALPUR')||r.station||'Unassigned';add(bLabel,r.phase,r.bilties,r.nag,Math.round(Number(r.weight_kg||0)*1000));}
+   if(wbRows.length)note+=' Includes seeded workbook bookings.';
+  }catch{}
+  return {columns,rows:[...map.values()].sort((a,b)=>a.branch.localeCompare(b.branch)||b.bilties-a.bilties),chartLabel,chartValue,note};
+ }
+ if(type==='payments'){
+  columns=[branchCol,col('payment_mode','Payment mode'),count,nag,weight];chartLabel='payment_mode';
   if(ctx.owner){columns.push(col('pending','Unpriced bookings','number'),col('freight','Priced booking amount (₹)','money'));note+=' Monetary amounts are priced booking estimates excluding GST, not receipts or invoiced revenue. Unpriced CREDIT and COURIER excluded.';}
   else note+=' Financial amounts are restricted to Owner.';
- }else{
-  const side=type==='consignees'?'consignee':'consignor';group=`b.id,d.${side}_id,party`;select=`${branchName} branch,COALESCE(p.code||' · '||p.name,'Legacy / unknown') party`;columns=[branchCol,col('party',side==='consignor'?'Consignor':'Consignee'),count,nag,weight];chartLabel='party';
-  // Group by party master identity; display current name within original booking branch.
-  const sql=`SELECT ${select},COUNT(*) bilties,COALESCE(SUM(c.nag),0) nag,COALESCE(SUM(c.weight_grams),0) grams ${bookingFrom} LEFT JOIN parties p ON p.id=d.${side}_id WHERE ${w.sql} GROUP BY ${group} ORDER BY b.name,bilties DESC,party`;
-  return {columns,rows:rows(db,sql,w.args),chartLabel,chartValue,note:note+' Group by party ID, with current master name.'};
+  const amounts=ctx.owner?",SUM(CASE WHEN (d.payment_mode='CREDIT' AND d.credit_pricing_pending=1) OR d.payment_mode='COURIER' THEN 1 ELSE 0 END) pending,SUM(CASE WHEN d.credit_pricing_pending=1 OR d.payment_mode='COURIER' THEN 0 ELSE c.amount_paise END) freight":"";
+  const liveRows=rows(db,`SELECT ${branchName} branch,COALESCE(d.payment_mode,'Legacy') payment_mode,COUNT(*) bilties,COALESCE(SUM(c.nag),0) nag,COALESCE(SUM(c.weight_grams),0) grams${amounts} ${bookingFrom} WHERE ${w.sql} GROUP BY b.id,COALESCE(d.payment_mode,'Legacy') ORDER BY b.name,bilties DESC`,w.args);
+  if(isLocScoped)return {columns,rows:liveRows,chartLabel,chartValue,note};
+  const map=new Map();
+  const add=(branch,pm,b,n,g,pend=0,fr=0)=>{const k=branch+'|'+pm;const prev=map.get(k)||{branch,payment_mode:pm,bilties:0,nag:0,grams:0,...(ctx.owner?{pending:0,freight:0}:{})};prev.bilties+=Number(b||0);prev.nag+=Number(n||0);prev.grams+=Number(g||0);if(ctx.owner){prev.pending+=Number(pend||0);prev.freight+=Number(fr||0);}map.set(k,prev);};
+  for(const r of liveRows)add(r.branch,r.payment_mode,r.bilties,r.nag,r.grams,r.pending,r.freight);
+  const bMap=new Map(db.prepare('SELECT code,name FROM branches').all().map(b=>[String(b.name).toUpperCase(),b.code+' · '+b.name]));
+  const wf=workbookBranchFilter(db,ctx);
+  try{
+   const wbAmt=ctx.owner?",SUM(CASE WHEN payment_type='COURIER' AND amount_paise=0 THEN 1 ELSE 0 END) pending,SUM(CASE WHEN payment_type='COURIER' THEN 0 ELSE amount_paise END) freight":"";
+   const wbRows=rows(db,`SELECT UPPER(TRIM(source_station)) station,COALESCE(NULLIF(UPPER(TRIM(payment_type)),''),'Legacy') payment_mode,COUNT(*) bilties,COALESCE(SUM(nag),0) nag,COALESCE(SUM(weight_kg),0) weight_kg${wbAmt} FROM workbook_bookings WHERE booking_date BETWEEN ? AND ? AND ${wf.sql} GROUP BY UPPER(TRIM(source_station)),COALESCE(NULLIF(UPPER(TRIM(payment_type)),''),'Legacy')`,[ctx.from,ctx.to,...wf.args]);
+   for(const r of wbRows){const bLabel=wf.branchLabel||bMap.get(r.station||'JABALPUR')||bMap.get('JABALPUR')||r.station||'Unassigned';add(bLabel,r.payment_mode,r.bilties,r.nag,Math.round(Number(r.weight_kg||0)*1000),r.pending,r.freight);}
+   if(wbRows.length)note+=' Includes seeded workbook bookings.';
+  }catch{}
+  return {columns,rows:[...map.values()].sort((a,b)=>a.branch.localeCompare(b.branch)||b.bilties-a.bilties),chartLabel,chartValue,note};
  }
- const amounts=type==='payments'&&ctx.owner?",SUM(CASE WHEN (d.payment_mode='CREDIT' AND d.credit_pricing_pending=1) OR d.payment_mode='COURIER' THEN 1 ELSE 0 END) pending,SUM(CASE WHEN d.credit_pricing_pending=1 OR d.payment_mode='COURIER' THEN 0 ELSE c.amount_paise END) freight":"";
- const sql=`SELECT ${select},COUNT(*) bilties,SUM(c.nag) nag,SUM(c.weight_grams) grams${amounts} ${bookingFrom} WHERE ${w.sql} GROUP BY ${group} ORDER BY ${type==='bookings'?'day,b.name':'b.name,bilties DESC'}`;
- return {columns,rows:rows(db,sql,w.args),chartLabel,chartValue,note};
+ const side=type==='consignees'?'consignee':'consignor';
+ const wbCol=side==='consignee'?'to_party':'from_party';
+ columns=[branchCol,col('party',side==='consignor'?'Consignor':'Consignee'),count,nag,weight];chartLabel='party';
+ // Group live rows by party master identity; display current name within original booking branch.
+ const liveRows=rows(db,`SELECT ${branchName} branch,COALESCE(p.code||' · '||p.name,'Legacy / unknown') party,COUNT(*) bilties,COALESCE(SUM(c.nag),0) nag,COALESCE(SUM(c.weight_grams),0) grams ${bookingFrom} LEFT JOIN parties p ON p.id=d.${side}_id WHERE ${w.sql} GROUP BY b.id,d.${side}_id,party ORDER BY b.name,bilties DESC,party`,w.args);
+ if(isLocScoped)return {columns,rows:liveRows,chartLabel,chartValue,note:note+' Group by party ID, with current master name.'};
+ const map=new Map();
+ const add=(branch,party,b,n,g)=>{const k=branch+'|'+party;const prev=map.get(k)||{branch,party,bilties:0,nag:0,grams:0};prev.bilties+=Number(b||0);prev.nag+=Number(n||0);prev.grams+=Number(g||0);map.set(k,prev);};
+ for(const r of liveRows)add(r.branch,r.party,r.bilties,r.nag,r.grams);
+ const bMap=new Map(db.prepare('SELECT code,name FROM branches').all().map(b=>[String(b.name).toUpperCase(),b.code+' · '+b.name]));
+ const partyLookup=new Map(db.prepare('SELECT name,code FROM parties').all().map(p=>[String(p.name||'').trim().replace(/\s+/g,' ').toUpperCase(),p.code+' · '+p.name]));
+ const wf=workbookBranchFilter(db,ctx);
+ try{
+  const wbRows=rows(db,`SELECT UPPER(TRIM(source_station)) station,COALESCE(NULLIF(UPPER(TRIM(${wbCol})),''),'Unspecified') party_key,COUNT(*) bilties,COALESCE(SUM(nag),0) nag,COALESCE(SUM(weight_kg),0) weight_kg FROM workbook_bookings WHERE booking_date BETWEEN ? AND ? AND ${wf.sql} GROUP BY UPPER(TRIM(source_station)),COALESCE(NULLIF(UPPER(TRIM(${wbCol})),''),'Unspecified')`,[ctx.from,ctx.to,...wf.args]);
+  for(const r of wbRows){
+   const bLabel=wf.branchLabel||bMap.get(r.station||'JABALPUR')||bMap.get('JABALPUR')||r.station||'Unassigned';
+   const pLabel=partyLookup.get(String(r.party_key||'').replace(/\s+/g,' ').toUpperCase())||r.party_key;
+   add(bLabel,pLabel,r.bilties,r.nag,Math.round(Number(r.weight_kg||0)*1000));
+  }
+  if(wbRows.length)note+=' Includes seeded workbook bookings.';
+ }catch{}
+ return {columns,rows:[...map.values()].sort((a,b)=>a.branch.localeCompare(b.branch)||b.bilties-a.bilties||a.party.localeCompare(b.party)),chartLabel,chartValue,note:note+' Group by party ID, with current master name.'};
 }
 function deliveryReport(db,ctx,type){
  if(type==='deliveries'){

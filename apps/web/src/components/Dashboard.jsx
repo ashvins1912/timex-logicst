@@ -1,10 +1,12 @@
-import React from "react";
-import { useData } from "../api/client.js";
-const fmt = (n) => new Intl.NumberFormat("en-IN").format(n);
+import React, { useState } from "react";
+import { api, useData } from "../api/client.js";
+const fmt = (n) => new Intl.NumberFormat("en-IN").format(Number(n) || 0);
 export default function Dashboard({ revision, branch, setBranch, go, items }) {
+  const [syncState, setSyncState] = useState({ busy: false, msg: "", err: "" });
+  const [localRev, setLocalRev] = useState(0);
   const { data, error } = useData(
     "dashboard" + (branch ? "?branch=" + encodeURIComponent(branch) : ""),
-    revision,
+    revision + localRev,
   );
   if (error)
     return (
@@ -19,26 +21,73 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
     totals: t,
     date,
     trend,
+    trendDate,
+    trendFallback,
     recent,
+    topConsignors = [],
+    paymentSummary = [],
+    topDestinations = [],
+    partySummary,
     locationScoped,
   } = data;
+  const activeEnd = trendDate || date;
   const days = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(date + "T12:00:00Z");
+    const d = new Date(activeEnd + "T12:00:00Z");
     d.setUTCDate(d.getUTCDate() + i - 6);
+    const iso = d.toISOString().slice(0, 10);
     return [
       d.toLocaleDateString("en-IN", { weekday: "short", timeZone: "UTC" }),
-      trend.find((r) => r.day === d.toISOString().slice(0, 10))?.count || 0,
+      Number(trend.find((r) => r.day === iso)?.count || 0),
     ];
   });
   const max = Math.max(1, ...days.map((d) => d[1]));
+  const total = Number(t.total || 0);
   const stages = [
-    ["Booked", t.total - t.transit - t.delivered - t.arrived - t.closed],
-    ["In transit", t.transit],
-    ["Pending delivery", t.pending],
-    ["Exception open", t.exceptions],
-    ["Exception closed", t.closed],
-    ["Delivered", t.delivered],
+    [
+      "Booked",
+      Math.max(
+        0,
+        total -
+          Number(t.transit || 0) -
+          Number(t.delivered || 0) -
+          Number(t.arrived || 0) -
+          Number(t.closed || 0),
+      ),
+    ],
+    ["In transit", Number(t.transit || 0)],
+    ["Pending delivery", Number(t.pending || 0)],
+    ["Exception open", Number(t.exceptions || 0)],
+    ["Exception closed", Number(t.closed || 0)],
+    ["Delivered", Number(t.delivered || 0)],
   ];
+  const sourceNote = locationScoped
+    ? "Authorized locations and own bookings"
+    : t.liveTotal > 0 && t.workbookTotal > 0
+      ? `Live (${fmt(t.liveTotal)}) + Workbook (${fmt(t.workbookTotal)})`
+      : t.workbookTotal > 0
+        ? "Seeded workbook data"
+        : "All time";
+  const maxConsignor = Math.max(1, ...topConsignors.map((c) => Number(c.bookings || 0)));
+  const maxPayment = Math.max(1, ...paymentSummary.map((p) => Number(p.count || 0)));
+  const maxDest = Math.max(1, ...topDestinations.map((d) => Number(d.count || 0)));
+  const canSyncParties =
+    !locationScoped && ["owner", "admin"].includes(employee.role);
+
+  async function syncParties() {
+    setSyncState({ busy: true, msg: "", err: "" });
+    try {
+      const res = await api("workbook/sync-parties", {});
+      setSyncState({
+        busy: false,
+        msg: `Synced parties: ${res.inserted} added, ${res.enriched} enriched, ${res.cityUpdated} cities corrected, ${res.reassigned} branch assignments updated (${fmt(res.totalParties)} total).`,
+        err: "",
+      });
+      setLocalRev((v) => v + 1);
+    } catch (e) {
+      setSyncState({ busy: false, msg: "", err: e.message || "Failed to sync parties." });
+    }
+  }
+
   return (
     <section id="dashboard">
       <div className="heading">
@@ -76,10 +125,26 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
       {employee.role === "owner" && !branches.some((b) => b.active) && (
         <p className="notice">Create your first branch in Branches.</p>
       )}
+      {canSyncParties && partySummary?.missingFromBookings > 0 && (
+        <div className="notice" role="status">
+          <strong>{fmt(partySummary.missingFromBookings)}</strong> consignor/consignee
+          parties from seeded bookings are missing from Party Master.{" "}
+          <button
+            type="button"
+            className="primary small-button"
+            disabled={syncState.busy}
+            onClick={syncParties}
+          >
+            {syncState.busy ? "Syncing…" : "Sync Parties Now"}
+          </button>
+        </div>
+      )}
+      {syncState.msg && <p className="notice" role="status">{syncState.msg}</p>}
+      {syncState.err && <p className="error" role="alert">{syncState.err}</p>}
       <div className="metrics">
         {[
-          ["Total consignments", t.total],
-          ["Total packages (NAG)", t.nag],
+          ["Total consignments", total],
+          ["Total packages (NAG)", Number(t.nag || 0)],
           stages[1],
           stages[2],
           stages[3],
@@ -88,21 +153,19 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
           <article className="metric" key={name}>
             <div className="metric-top">{name}</div>
             <strong>{fmt(n)}</strong>
-            <small>
-              {locationScoped
-                ? "Authorized locations and own bookings"
-                : "All time"}
-            </small>
+            <small>{sourceNote}</small>
           </article>
         ))}
       </div>
       <div className="analytics">
         <section className="panel">
           <h2>Booking activity</h2>
-          <p className="muted">Last 7 days</p>
+          <p className="muted">
+            {trendFallback ? `Latest 7 days ending ${activeEnd}` : "Last 7 days"}
+          </p>
           <div className="chart">
-            {days.map(([day, n]) => (
-              <div className="day" key={day}>
+            {days.map(([day, n], idx) => (
+              <div className="day" key={`${day}-${idx}`}>
                 <strong>{n}</strong>
                 <svg viewBox="0 0 44 150" aria-hidden="true">
                   <rect
@@ -128,12 +191,81 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
                   <span>{name}</span>
                   <strong>{fmt(n)}</strong>
                 </div>
-                <progress aria-label={name} max={t.total || 1} value={n} />
+                <progress aria-label={name} max={total || 1} value={n} />
               </div>
             ))}
           </div>
         </section>
       </div>
+      {(topConsignors.length > 0 || paymentSummary.length > 0) && (
+        <div className="analytics">
+          <section className="panel">
+            <div className="panel-head">
+              <h2>Top consignors</h2>
+              <button
+                type="button"
+                className="secondary small-button"
+                onClick={() => go("Party Master")}
+              >
+                Party Master
+              </button>
+            </div>
+            {topConsignors.length ? (
+              <div className="status-list">
+                {topConsignors.map((c) => (
+                  <div key={c.name} className="status-row">
+                    <div className="status-caption">
+                      <span>{c.name}</span>
+                      <strong>
+                        {fmt(c.bookings)} bilties · {fmt(c.nag)} NAG
+                      </strong>
+                    </div>
+                    <progress
+                      aria-label={c.name}
+                      max={maxConsignor}
+                      value={c.bookings}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="empty">No consignor data yet.</p>
+            )}
+          </section>
+          <section className="panel">
+            <h2>Payment modes &amp; destinations</h2>
+            <div className="status-list">
+              {paymentSummary.map((p) => (
+                <div key={p.label} className="status-row">
+                  <div className="status-caption">
+                    <span>{p.label}</span>
+                    <strong>
+                      {fmt(p.count)} · {fmt(p.nag)} NAG
+                    </strong>
+                  </div>
+                  <progress aria-label={p.label} max={maxPayment} value={p.count} />
+                </div>
+              ))}
+            </div>
+            {topDestinations.length > 0 && (
+              <>
+                <p className="muted">Top destinations</p>
+                <div className="status-list">
+                  {topDestinations.map((d) => (
+                    <div key={d.label} className="status-row">
+                      <div className="status-caption">
+                        <span>{d.label}</span>
+                        <strong>{fmt(d.count)}</strong>
+                      </div>
+                      <progress aria-label={d.label} max={maxDest} value={d.count} />
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
       <section className="panel recent">
         <h2>Recent consignments</h2>
         <div className="table-wrap">
@@ -142,8 +274,10 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
               <tr>
                 {[
                   "Bilty no.",
+                  "Consignor",
                   "Destination",
                   "NAG",
+                  "Payment",
                   "Booking date",
                   "Status",
                 ].map((s) => (
@@ -152,16 +286,18 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
               </tr>
             </thead>
             <tbody>
-              {recent.map((r) => (
-                <tr key={r.bilty_no}>
+              {recent.map((r, i) => (
+                <tr key={`${r.source || "live"}-${r.bilty_no}-${i}`}>
                   {[
                     r.bilty_no,
+                    r.consignor || "—",
                     r.destination,
                     r.nag,
+                    r.payment_type || "—",
                     r.booked_on,
                     r.status,
-                  ].map((v, i) => (
-                    <td key={i}>{v}</td>
+                  ].map((v, j) => (
+                    <td key={j}>{v}</td>
                   ))}
                 </tr>
               ))}

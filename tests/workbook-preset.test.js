@@ -118,7 +118,7 @@ test("presetWorkbookOnce seeds atomically once only and never duplicates or over
     assert.equal(first.summary.billingRates, 1);
     assert.equal(first.summary.coreBranches, 2);
     assert.equal(first.summary.coreVehicles, 1);
-    assert.equal(first.summary.coreParties, 2);
+    assert.equal(first.summary.coreParties, 4);
 
     // Simulate a user modifying a seeded booking
     db.prepare("UPDATE workbook_bookings SET destination='CUSTOM' WHERE booking_id='b-001'").run();
@@ -235,4 +235,81 @@ test("workbook API enforces auth, owner-only rates/CREDIT privacy, accountant bl
     (await fetch(base + "/api/workbook/status", { headers: { Cookie: acctCookie } })).status,
     403,
   );
+
+  // Dashboard merges seeded workbook bookings, top consignors, payments, and recent rows
+  const dashRes = await fetch(base + "/api/dashboard", { headers: { Cookie: ownerCookie } });
+  assert.equal(dashRes.status, 200);
+  const dash = await dashRes.json();
+  assert.equal(dash.totals.total, 2);
+  assert.equal(dash.totals.workbookTotal, 2);
+  assert.equal(dash.totals.delivered, 1);
+  assert.equal(dash.totals.pending, 1);
+  assert.ok(dash.topConsignors.length >= 1);
+  assert.ok(dash.paymentSummary.length >= 1);
+  assert.equal(dash.recent.length, 2);
+  assert.ok(dash.recent[0].consignor);
+
+  // Workbook overview includes topConsignors and topConsignees
+  assert.ok(Array.isArray(overviewOwner.topConsignors));
+  assert.ok(Array.isArray(overviewOwner.topConsignees));
+  assert.ok(overviewOwner.topConsignors.length >= 1);
+
+  // Reports -> consignors / consignees / bookings / status / payments include workbook rows
+  for (const rType of ["bookings", "status", "payments", "consignors", "consignees"]) {
+    const rep = await fetch(
+      base + `/api/reports?type=${rType}&from=2026-12-01&to=2026-12-31`,
+      { headers: { Cookie: ownerCookie } },
+    );
+    assert.equal(rep.status, 200, rType);
+    const body = await rep.json();
+    assert.ok(body.rows.length >= 1, `expected rows for report type=${rType}`);
+  }
+
+  // Staff cannot call sync-parties
+  assert.equal(
+    (
+      await fetch(base + "/api/workbook/sync-parties", {
+        method: "POST",
+        headers: { Cookie: staffCookie, "Content-Type": "application/json" },
+        body: "{}",
+      })
+    ).status,
+    403,
+  );
+
+  // Simulate an old locked DB missing a booking party and having hardcoded 'Shahdol' city
+  db.prepare(
+    "INSERT INTO workbook_bookings(booking_id,bilty_no,booking_date,from_party,from_phone,from_address,to_party,to_phone,to_address,destination,nag,weight_kg,payment_type,amount_paise,delivery_status,source_station,raw_json) VALUES('sync-1','99901','2026-12-20','NEW SHIPPER','9876543210','','NEW RECEIVER','','','SHAHDOL',2,5.5,'TO-PAY',10000,'Pending','SHAHDOL','{}')",
+  ).run();
+  const shahdolId = db.prepare("SELECT id FROM branches WHERE code='SDL'").get().id;
+  const beforeDash = await (await fetch(base + "/api/dashboard", { headers: { Cookie: ownerCookie } })).json();
+  assert.equal(beforeDash.partySummary.missingFromBookings, 2);
+
+  // Owner sync-parties inserts missing consignor/consignee under real Shahdol branch & city
+  const sync1 = await (
+    await fetch(base + "/api/workbook/sync-parties", {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: "{}",
+    })
+  ).json();
+  assert.equal(sync1.ok, true);
+  assert.equal(sync1.inserted, 2);
+  const newShipper = db.prepare("SELECT * FROM parties WHERE UPPER(name)='NEW SHIPPER'").get();
+  assert.equal(newShipper.branch_id, shahdolId);
+  assert.equal(newShipper.city, "Shahdol");
+  assert.equal(newShipper.phone, "9876543210");
+
+  // Re-running sync-parties is strictly idempotent
+  const sync2 = await (
+    await fetch(base + "/api/workbook/sync-parties", {
+      method: "POST",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: "{}",
+    })
+  ).json();
+  assert.equal(sync2.inserted, 0);
+  assert.equal(sync2.enriched, 0);
+  assert.equal(sync2.cityUpdated, 0);
+  assert.equal(sync2.reassigned, 0);
 });

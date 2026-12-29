@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { syncPartiesFromWorkbook } from "./sync-parties.js";
 import { existsSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -501,75 +502,10 @@ export function presetWorkbookOnce(
       }
     }
 
-    // Seed core parties enriched with phone numbers & GSTINs
-    if (defaultBranchId) {
-      const partyMeta = new Map();
-      const touchParty = (rawName) => {
-        const name = text(rawName, 160).replace(/\s+/g, " ");
-        if (!name) return null;
-        const key = name.toUpperCase();
-        if (!partyMeta.has(key)) {
-          partyMeta.set(key, { name, phone: "", address: "", gstin: "", city: "" });
-        }
-        return partyMeta.get(key);
-      };
-      for (const r of bundle.sheets["Party Catalog"] || []) {
-        touchParty(r["From Party"]);
-        touchParty(r["To Party"]);
-      }
-      for (const r of bundle.sheets["Party Catalog - Phone Numbers"] || []) {
-        const f = touchParty(r["FROM PARTY"]);
-        if (f && r["FROM PARTY PHONE"] && !f.phone) f.phone = text(r["FROM PARTY PHONE"], 40);
-        const t = touchParty(r["TO PARTY"]);
-        if (t && r["TO PARTY PHONE"] && !t.phone) t.phone = text(r["TO PARTY PHONE"], 40);
-      }
-      for (const r of bundle.sheets["Billing Party Details"] || []) {
-        const p = touchParty(r["Party Name"]);
-        if (!p) continue;
-        if (r["Party Address"] && !p.address) p.address = text(r["Party Address"], 240);
-        if (r["Party GSTIN"] && !p.gstin) p.gstin = text(r["Party GSTIN"], 20);
-        if (r["Party Contact No"] && !p.phone) p.phone = text(r["Party Contact No"], 40);
-      }
-      for (const r of bundle.sheets["Billing Party Profiles"] || []) {
-        const p = touchParty(r["Party Name"]);
-        if (!p) continue;
-        if (r["Party Address"] && !p.address) p.address = text(r["Party Address"], 240);
-        if (r["Party GSTIN"] && !p.gstin) p.gstin = text(r["Party GSTIN"], 20);
-        if (r["Party Contact No"] && !p.phone) p.phone = text(r["Party Contact No"], 40);
-      }
-
-      const existingPartyKeys = new Set(
-        db
-          .prepare("SELECT UPPER(name) AS k FROM parties WHERE branch_id=?")
-          .all(defaultBranchId)
-          .map((p) => p.k),
-      );
-      let pSeq =
-        db
-          .prepare("SELECT COUNT(*) AS n FROM parties WHERE branch_id=?")
-          .get(defaultBranchId).n + 1;
-
-      const insertParty = db.prepare(
-        `INSERT OR IGNORE INTO parties(branch_id, code, name, city, address, phone, gstin, active)
-         VALUES(?, ?, ?, ?, ?, ?, ?, 1)`,
-      );
-      for (const [key, p] of [...partyMeta.entries()].sort((a, b) =>
-        a[0].localeCompare(b[0]),
-      )) {
-        if (existingPartyKeys.has(key)) continue;
-        const code = "WB-" + String(pSeq++).padStart(4, "0");
-        insertParty.run(
-          defaultBranchId,
-          code,
-          p.name,
-          p.city || "Shahdol",
-          p.address,
-          p.phone,
-          p.gstin,
-        );
-        counts.coreParties++;
-      }
-    }
+    // Seed & enrich core parties from To-Pay Bookings + catalogs (real city & branch)
+    const partySync = syncPartiesFromWorkbook(db, { alreadyInTransaction: true });
+    counts.coreParties = partySync.inserted;
+    counts.partySync = partySync;
 
     // Finalize preset record with accurate counts
     db.prepare(

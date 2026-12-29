@@ -1,4 +1,5 @@
 import { getPresetStatus, presetWorkbookOnce } from "../../../../packages/db/src/seed/preset-once.js";
+import { syncPartiesFromWorkbook, countMissingBookingParties } from "../../../../packages/db/src/seed/sync-parties.js";
 
 const OWNER_ONLY_SHEETS = new Set([
   "Billing Detail Settings",
@@ -58,6 +59,7 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
       coreBranches: Number(db.prepare("SELECT COUNT(*) AS n FROM branches").get()?.n || 0),
       coreParties: Number(db.prepare("SELECT COUNT(*) AS n FROM parties").get()?.n || 0),
       coreVehicles: Number(db.prepare("SELECT COUNT(*) AS n FROM vehicles").get()?.n || 0),
+      missingBookingParties: countMissingBookingParties(db),
     };
     return { ...status, counts };
   }
@@ -162,6 +164,32 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
         }
       : null;
 
+    const topConsignors = db
+      .prepare(
+        `SELECT UPPER(TRIM(from_party)) AS label, COUNT(*) AS count, COALESCE(SUM(nag),0) AS nag,
+                SUM(CASE WHEN delivery_status='Delivered' THEN 1 ELSE 0 END) AS delivered
+         FROM workbook_bookings WHERE TRIM(from_party)<>'' GROUP BY UPPER(TRIM(from_party)) ORDER BY count DESC, label LIMIT 12`,
+      )
+      .all()
+      .map((r) => ({
+        label: r.label,
+        count: Number(r.count || 0),
+        nag: Number(r.nag || 0),
+        delivered: Number(r.delivered || 0),
+      }));
+
+    const topConsignees = db
+      .prepare(
+        `SELECT UPPER(TRIM(to_party)) AS label, COUNT(*) AS count, COALESCE(SUM(nag),0) AS nag
+         FROM workbook_bookings WHERE TRIM(to_party)<>'' GROUP BY UPPER(TRIM(to_party)) ORDER BY count DESC, label LIMIT 12`,
+      )
+      .all()
+      .map((r) => ({
+        label: r.label,
+        count: Number(r.count || 0),
+        nag: Number(r.nag || 0),
+      }));
+
     return {
       preset: status.preset,
       sourceFile: status.sourceFile || null,
@@ -178,6 +206,8 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
       byPayment,
       byStatus,
       topDestinations,
+      topConsignors,
+      topConsignees,
       dailyTrend,
       bySourceStation,
       attendanceSummary,
@@ -376,6 +406,28 @@ export function workbookRoutes(db, employee, method, path, url, payload) {
       pages: Math.max(1, Math.ceil(total / limit)),
       rows,
     };
+  }
+
+  // Owner/Admin: idempotently sync missing consignors/consignees and enrich party metadata
+  if (method === "POST" && path === "/api/workbook/sync-parties") {
+    if (!["owner", "admin"].includes(employee.role)) {
+      throw fail(403, "Only Owner or Admin can sync parties from workbook data.");
+    }
+    const result = syncPartiesFromWorkbook(db);
+    try {
+      db.prepare(
+        "INSERT INTO master_audit(actor_id,action,entity,target_id,occurred_at) VALUES(?,?,?,?,?)",
+      ).run(
+        employee.id,
+        "workbook_parties_synced",
+        "parties",
+        `+${result.inserted}/~${result.enriched + result.cityUpdated + result.reassigned}`,
+        new Date().toISOString(),
+      );
+    } catch {
+      // Audit optional on minimal schemas.
+    }
+    return { ok: true, ...result };
   }
 
   // Owner-only one-time preset via JSON payload

@@ -64,7 +64,7 @@ function BarList({ items, maxValue, unit = "" }) {
 
 function OverviewTab({ overview, isOwner }) {
   if (!overview) return <p role="status">Loading workbook overview…</p>;
-  const { totals, byPayment, byStatus, topDestinations, dailyTrend, attendanceSummary, finance } =
+  const { totals, byPayment, byStatus, topDestinations, topConsignors = [], topConsignees = [], dailyTrend, attendanceSummary, finance } =
     overview;
   const maxTrend = Math.max(1, ...dailyTrend.map((d) => Number(d.count) || 0));
 
@@ -152,6 +152,19 @@ function OverviewTab({ overview, isOwner }) {
           <BarList items={byPayment} />
           <hr className="wb-divider" />
           <BarList items={byStatus} />
+        </section>
+      </div>
+
+      <div className="analytics">
+        <section className="panel">
+          <h2>Top 12 consignors</h2>
+          <p className="muted">By consignment count (From Party)</p>
+          <BarList items={topConsignors} />
+        </section>
+        <section className="panel">
+          <h2>Top 12 consignees</h2>
+          <p className="muted">By consignment count (To Party)</p>
+          <BarList items={topConsignees} />
         </section>
       </div>
 
@@ -697,15 +710,38 @@ export default function WorkbookHub({ employee, revision, go }) {
   const [status, setStatus] = useState(null);
   const [overview, setOverview] = useState(null);
   const [err, setErr] = useState("");
+  const [syncMsg, setSyncMsg] = useState("");
+  const [syncing, setSyncing] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     Promise.all([api("workbook/status"), api("workbook/overview")])
       .then(([s, o]) => {
         setStatus(s);
         setOverview(o);
       })
       .catch((e) => setErr(e.message));
-  }, [revision]);
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [revision, load]);
+
+  async function syncParties() {
+    setSyncing(true);
+    setErr("");
+    setSyncMsg("");
+    try {
+      const res = await api("workbook/sync-parties", {});
+      setSyncMsg(
+        `Synced parties: ${res.inserted} added, ${res.enriched} enriched, ${res.cityUpdated} cities fixed, ${res.reassigned} branch assignments updated (${fmtNum(res.totalParties)} total).`,
+      );
+      load();
+    } catch (e) {
+      setErr(e.message || "Party sync failed.");
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   const tabs = [
     ["overview", "Overview"],
@@ -727,9 +763,25 @@ export default function WorkbookHub({ employee, revision, go }) {
           </p>
         </div>
         {status?.preset ? (
-          <span className="record-status is-active wb-lock-badge">
-            Preset Locked · {fmtNum(status.counts?.archivedRows)} rows
-          </span>
+          <div className="record-actions">
+            <span className="record-status is-active wb-lock-badge">
+              Preset Locked · {fmtNum(status.counts?.archivedRows)} rows
+            </span>
+            {canSeed && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={syncing}
+                onClick={syncParties}
+              >
+                {syncing
+                  ? "Syncing…"
+                  : status.counts?.missingBookingParties > 0
+                    ? `Sync Parties (${fmtNum(status.counts.missingBookingParties)} missing)`
+                    : "Sync & Enrich Parties"}
+              </button>
+            )}
+          </div>
         ) : (
           canSeed && go && (
             <button type="button" className="primary" onClick={() => go("Deploy & Migrations")}>
@@ -740,6 +792,7 @@ export default function WorkbookHub({ employee, revision, go }) {
       </div>
 
       {err && <p className="notice" role="alert">{err}</p>}
+      {syncMsg && <p className="notice" role="status">{syncMsg}</p>}
 
       {status && !status.preset && (
         <div className="notice" role="status">

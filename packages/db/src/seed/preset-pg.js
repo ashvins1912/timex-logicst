@@ -407,15 +407,62 @@ export async function presetWorkbookPostgresOnce(
         counts.coreVehicles++;
       }
 
-      // Parties enriched with phones, addresses, GSTINs
+      // Parties enriched from To-Pay Bookings + catalogs (phones, addresses, GSTINs, real city & branch)
+      const normKey = (v) => txt(v, 160).replace(/\s+/g, " ").toUpperCase();
+      const titleCity = (v) =>
+        txt(v, 100)
+          .replace(/\s+/g, " ")
+          .toLowerCase()
+          .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+      const bump = (m, k) => {
+        if (k) m.set(k, (m.get(k) || 0) + 1);
+      };
+      const top = (m) => {
+        let best = "";
+        let bestN = 0;
+        for (const [k, n] of m.entries()) {
+          if (n > bestN || (n === bestN && k < best)) {
+            best = k;
+            bestN = n;
+          }
+        }
+        return best;
+      };
       const partyMeta = new Map();
       const touch = (raw) => {
-        const name = txt(raw, 160).replace(/\s+/g, " ");
+        const name = txt(raw, 120).replace(/\s+/g, " ");
         if (!name) return null;
-        const k = name.toUpperCase();
-        if (!partyMeta.has(k)) partyMeta.set(k, { name, phone: "", address: "", gstin: "", city: "" });
+        const k = normKey(name);
+        if (!partyMeta.has(k)) {
+          partyMeta.set(k, {
+            name,
+            phone: "",
+            address: "",
+            gstin: "",
+            sourceStations: new Map(),
+            destinations: new Map(),
+            isConsignor: false,
+          });
+        }
         return partyMeta.get(k);
       };
+      for (const r of bookings) {
+        const src = normKey(r["Source Station"]);
+        const dst = normKey(r["Destination"]);
+        const f = touch(r["From Party"]);
+        if (f) {
+          f.isConsignor = true;
+          bump(f.sourceStations, src);
+          if (!f.phone && r["From Party Phone"]) f.phone = txt(r["From Party Phone"], 40);
+          if (!f.address && r["From Party Address"]) f.address = txt(r["From Party Address"], 240);
+        }
+        const t = touch(r["To Party"]);
+        if (t) {
+          bump(t.destinations, dst);
+          if (!t.phone && r["To Party Phone"]) t.phone = txt(r["To Party Phone"], 40);
+          if (!t.address && r["To Party Address"]) t.address = txt(r["To Party Address"], 240);
+        }
+      }
       for (const r of bundle.sheets["Party Catalog"] || []) {
         touch(r["From Party"]);
         touch(r["To Party"]);
@@ -431,26 +478,57 @@ export async function presetWorkbookPostgresOnce(
           const p = touch(r["Party Name"]);
           if (!p) continue;
           if (r["Party Address"] && !p.address) p.address = txt(r["Party Address"], 240);
-          if (r["Party GSTIN"] && !p.gstin) p.gstin = txt(r["Party GSTIN"], 20);
+          if (r["Party GSTIN"] && !p.gstin) p.gstin = txt(r["Party GSTIN"], 15).toUpperCase();
           if (r["Party Contact No"] && !p.phone) p.phone = txt(r["Party Contact No"], 40);
         }
       }
 
-      const existingKeys = new Set(
-        (await client.query("SELECT UPPER(name) AS k FROM parties WHERE branch_id=$1", [defaultBranchId])).rows.map((p) => p.k),
-      );
-      let pSeq = Number((await client.query("SELECT COUNT(*) AS n FROM parties WHERE branch_id=$1", [defaultBranchId])).rows[0].n) + 1;
+      const existingPartyRows = (await client.query("SELECT branch_id, code, name FROM parties")).rows;
+      const existingKeys = new Set(existingPartyRows.map((p) => normKey(p.name)));
+      const usedCodesByBranch = new Map();
+      const seqByBranch = new Map();
+      for (const p of existingPartyRows) {
+        const bId = Number(p.branch_id);
+        if (!usedCodesByBranch.has(bId)) usedCodesByBranch.set(bId, new Set());
+        usedCodesByBranch.get(bId).add(String(p.code).toUpperCase());
+        const m = /^WB-(\d+)$/i.exec(String(p.code));
+        if (m) seqByBranch.set(bId, Math.max(seqByBranch.get(bId) || 1, Number(m[1]) + 1));
+      }
+      const nextCode = (bId) => {
+        if (!usedCodesByBranch.has(bId)) usedCodesByBranch.set(bId, new Set());
+        const used = usedCodesByBranch.get(bId);
+        let seq = seqByBranch.get(bId) || 1;
+        let code;
+        do {
+          code = "WB-" + String(seq++).padStart(4, "0");
+        } while (used.has(code));
+        used.add(code);
+        seqByBranch.set(bId, seq);
+        return code;
+      };
+      const defaultBranchName =
+        existingBranches.find((b) => Number(b.id) === defaultBranchId)?.name || "Jabalpur";
       const partyRows = [];
       for (const [k, p] of [...partyMeta.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
         if (existingKeys.has(k)) continue;
+        const topSrc = top(p.sourceStations);
+        const topDst = top(p.destinations);
+        const pref =
+          (p.isConsignor && topSrc && branchIdByName.has(topSrc) && topSrc) ||
+          (topDst && branchIdByName.has(topDst) && topDst) ||
+          (topSrc && branchIdByName.has(topSrc) && topSrc) ||
+          "";
+        const bId = pref ? branchIdByName.get(pref) : defaultBranchId;
+        const city = titleCity((p.isConsignor && topSrc) || topDst || topSrc || defaultBranchName);
+        const gstin = p.gstin && /^[0-9A-Z]{15}$/.test(p.gstin) ? p.gstin : "";
         partyRows.push([
-          defaultBranchId,
-          "WB-" + String(pSeq++).padStart(4, "0"),
+          bId,
+          nextCode(bId),
           p.name,
-          p.city || "Shahdol",
+          city,
           p.address,
           p.phone,
-          p.gstin,
+          gstin,
           1,
         ]);
         counts.coreParties++;
