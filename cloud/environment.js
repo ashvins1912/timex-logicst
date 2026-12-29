@@ -1,4 +1,5 @@
 import { otpConfiguration } from "../messaging.js";
+import { loginOtpRequired } from "./login-policy.js";
 
 // Never derive a trusted origin from the request's Host or forwarded headers.
 export function publicOrigin(env = process.env) {
@@ -32,8 +33,9 @@ export function missingSettings(env = process.env) {
   if (!env.DATABASE_URL?.trim()) missing.push("DATABASE_URL");
   if (!(env.TIMEX_OTP_SECRET?.length >= 32))
     missing.push("TIMEX_OTP_SECRET (32+ characters)");
-  if (!otpConfiguration(env))
+  if (loginOtpRequired(env) && !otpConfiguration(env))
     missing.push("OTP provider configuration (docs/messaging.md)");
   if (env.TIMEX_DEV_OTP === "1") missing.push("disable TIMEX_DEV_OTP");
   return missing;
 }
+

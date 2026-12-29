@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { api } from "./client.js";
 function useSubmit(task) {
   const [busy, setBusy] = useState(false),
@@ -24,9 +24,23 @@ function useSubmit(task) {
 }
 export function Login({ toggle, enter }) {
   const [challenge, setChallenge] = useState("");
+  const [otpRequired, setOtpRequired] = useState(true);
+  useEffect(() => {
+    let active = true;
+    api("auth/config").then((config) => {
+      if (active) setOtpRequired(config.otpRequired !== false);
+    }).catch(() => {}); // Secure default if policy cannot be retrieved.
+    return () => { active = false; };
+  }, []);
   const { busy, submit, error, setError } = useSubmit(async (data) => {
-    if (!challenge) setChallenge((await api("login", data)).challenge);
-    else {
+    if (!challenge) {
+      const result = await api("login", data);
+      if (result.ok === true && result.otpRequired === false) await enter();
+      else if (typeof result.challenge === "string" && result.challenge) {
+        setOtpRequired(true);
+        setChallenge(result.challenge);
+      } else throw Error("Sign-in response unavailable. Try again.");
+    } else {
       await api("verify", { challenge, code: data.code });
       await enter();
     }
@@ -104,16 +118,16 @@ export function Login({ toggle, enter }) {
                 maxLength="512"
               />
             </label>
-            <label>
+            {otpRequired && <label>
               OTP method
               <select name="otpChannel">
                 <option value="auto">Registered default</option>
                 <option value="sms">SMS</option>
                 <option value="email">Email</option>
               </select>
-            </label>
+            </label>}
             <button className="primary" type="submit" disabled={busy}>
-              Continue to verification <span>→</span>
+              {otpRequired ? "Continue to verification" : "Sign in"} <span>→</span>
             </button>
           </form>
           <form id="otp-form" hidden={!challenge} onSubmit={submit}>
@@ -315,3 +329,4 @@ export function Tracking() {
     </main>
   );
 }
+

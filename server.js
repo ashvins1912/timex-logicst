@@ -1,4 +1,5 @@
 import {readJsonBody as body} from './request-json.js';
+import {loginOtpRequired} from './cloud/login-policy.js';
 import {compressUpload} from './image-upload.js';
 import {allowedRestrictedRoute,restricted,shipmentPredicate} from './location-scope.js';
 import { pipeline } from 'node:stream/promises';
@@ -33,6 +34,7 @@ const dummyHash=hashPassword(token());
 const cookie=(value,secure,maxAge)=>`timex_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure?'; Secure':''}`;
 export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token()}={}){
   const postgres=db.dialect==="postgres";
+  const otpRequired=loginOtpRequired();
   const backups=postgres?null:new BackupManager(db,{...backupSettings,onEvent:(a,action,target,outcome)=>securityAudit(db,a,action,target,outcome)});
   const otpHash=(id,code)=>createHmac('sha256',otpSecret).update(id+':'+code).digest('hex');
   const messaging=buildMessaging({secure});
@@ -65,7 +67,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       return;
     }
     const row=db.prepare('SELECT * FROM rate_limits WHERE key=?').get(key);if(row&&row.expires>now){if(row.count>=max)throw fail(429,'Too many attempts. Try again later.');db.prepare('UPDATE rate_limits SET count=count+1 WHERE key=?').run(key);}else db.prepare('INSERT OR REPLACE INTO rate_limits VALUES(?,?,?)').run(key,1,now+seconds*1000);}
-  function auth(req){const raw=/(?:^|;\s*)timex_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1];if(!raw)throw fail(401,'Sign in required.');
+  function auth(req){const raw=/(?:^|;\s*)timex_session=((?:pwd\.)?[a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1];if(!raw||(otpRequired&&raw.startsWith('pwd.')))throw fail(401,'Sign in required.');
     const employee=db.prepare('SELECT e.id,e.name,e.role,e.branch_id,e.active,e.must_change_password,e.accountant_all_branches,EXISTS(SELECT 1 FROM employee_location_scopes ls WHERE ls.employee_id=e.id) location_restricted,b.active branch_active FROM sessions s JOIN employees e ON e.id=s.employee_id LEFT JOIN branches b ON b.id=e.branch_id WHERE s.token_hash=? AND s.expires>?').get(sha(raw),Date.now());
     if(!accessible(employee))throw fail(401,'Sign in required.');
     // Accountant is deliberately a separate role, not a general staff/admin identity.
@@ -103,16 +105,33 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         if(req.method==='POST')rate('customer-access:'+employee.id,60,900);
         return json(res,200,customerAccess(db,employee,Number(customerAccessMatch[1]),req.method,payload));
       }
+      if(req.method==='GET'&&path==='/api/auth/config')return json(res,200,{otpRequired});
       if(req.method==='POST'&&path==='/api/login'){
         authStage='login:body';
         const data=await body(req);const id=String(data.employeeId||'').trim().toUpperCase();const password=data.password,channel=data.otpChannel??'auto';
-        if(!['auto','sms','email'].includes(channel))throw fail(400,'Select SMS or Email.');
+        if(otpRequired&&!['auto','sms','email'].includes(channel))throw fail(400,'Select SMS or Email.');
         if(!id||id.length>80||typeof password!=='string'||password.length>512)throw fail(400,'Enter employee ID and password.');
         authStage='login:rate';
         rate('login-ip:'+clientIp(req),30,900);rate('login-id:'+id,8,900);
         authStage='login:credentials';
         const user=db.prepare('SELECT e.*,b.active branch_active FROM employees e LEFT JOIN branches b ON b.id=e.branch_id WHERE e.id=?').get(id);
         if(!verifyPassword(password,user?.password_hash||dummyHash)||!accessible(user)){securityAudit(db,user?.id||null,'login_password','employee','failure');throw fail(401,'Invalid employee ID or password.');}
+        if(!otpRequired){
+          // The temporary mode authenticates only after the same credential and rate-limit checks.
+          // Mark its session token so restoring OTP also rejects password-only sessions.
+          authStage='login:password-only-session';
+          const session='pwd.'+token(),maxAge=3600;
+          db.exec('BEGIN IMMEDIATE');try{
+            const current=db.prepare('SELECT e.*,b.active branch_active FROM employees e LEFT JOIN branches b ON b.id=e.branch_id WHERE e.id=?').get(id);
+            if(!accessible(current)||current.password_hash!==user.password_hash)throw fail(401,'Invalid employee ID or password.');
+            db.prepare('DELETE FROM challenges WHERE employee_id=? OR expires<?').run(id,Date.now());
+            db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());
+            db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(sha(session),id,Date.now()+maxAge*1000);
+            securityAudit(db,id,'login_password_only','employee');
+            db.exec('COMMIT');
+          }catch(e){db.exec('ROLLBACK');throw e;}
+          return json(res,200,{ok:true,otpRequired:false},{'Set-Cookie':cookie(session,secure,maxAge)});
+        }
         authStage='login:contact';
         const target=selectOtpContact(user,channel);if(!target)throw fail(400,'Selected OTP method is not registered. Choose your registered default or contact administrator.');
         authStage='login:challenge';
@@ -121,9 +140,10 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         db.prepare('INSERT INTO challenges(id,employee_id,code_hash,expires) VALUES(?,?,?,?)').run(challenge,id,otpHash(challenge,code),Date.now()+300000);
         authStage='login:delivery';
         try{await delivery(target.destination,code,target.channel);}catch{db.prepare('DELETE FROM challenges WHERE id=?').run(challenge);securityAudit(db,user.id,'otp_delivery','employee','failure');throw fail(503,'OTP delivery is unavailable. Contact your administrator.');}
-        return json(res,200,{challenge,expiresIn:300});
+        return json(res,200,{challenge,expiresIn:300,otpRequired:true});
       }
       if(req.method==='POST'&&path==='/api/verify'){
+        if(!otpRequired)throw fail(409,'Verification is not required. Sign in again.');
         authStage='verify:body';
         const {challenge,code}=await body(req);authStage='verify:rate';rate('otp-ip:'+clientIp(req),40,900);
         if(typeof challenge!=='string'||! /^[a-f0-9]{64}$/.test(challenge)||typeof code!=='string'||! /^\d{6}$/.test(code))throw fail(400,'Enter a valid six-digit code.');
@@ -282,9 +302,9 @@ if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
       const origin=new URL(process.env.TIMEX_PUBLIC_ORIGIN);
       const otpConfig=otpConfiguration(process.env);
       const waRequested=process.env.TIMEX_WHATSAPP_WEBHOOK||process.env.TIMEX_WHATSAPP_WEBHOOK_TOKEN;
-      if(!process.env.TIMEX_DB||!isAbsolute(process.env.TIMEX_DB)||origin.protocol!=='https:'||origin.origin!==process.env.TIMEX_PUBLIC_ORIGIN||!otpConfig||(waRequested&&!webhookConfig(process.env.TIMEX_WHATSAPP_WEBHOOK,process.env.TIMEX_WHATSAPP_WEBHOOK_TOKEN))||!process.env.TIMEX_OTP_SECRET||process.env.TIMEX_OTP_SECRET.length<32||process.env.TIMEX_DEV_OTP==='1')throw Error();
+      if(!process.env.TIMEX_DB||!isAbsolute(process.env.TIMEX_DB)||origin.protocol!=='https:'||origin.origin!==process.env.TIMEX_PUBLIC_ORIGIN||(loginOtpRequired()&&!otpConfig)||(waRequested&&!webhookConfig(process.env.TIMEX_WHATSAPP_WEBHOOK,process.env.TIMEX_WHATSAPP_WEBHOOK_TOKEN))||!process.env.TIMEX_OTP_SECRET||process.env.TIMEX_OTP_SECRET.length<32||process.env.TIMEX_DEV_OTP==='1')throw Error();
       await validateBackupSettings({dir:process.env.TIMEX_BACKUP_DIR,key:process.env.TIMEX_BACKUP_KEY,hour:process.env.TIMEX_BACKUP_HOUR});
-    }catch{console.error('Production requires an absolute persistent database path, exact HTTPS public origin, private encrypted backup directory/key, valid backup hour, approved OTP gateway or direct provider configuration and 32+ character OTP secret; development OTP must be disabled.');process.exit(1);}
+    }catch{console.error('Production requires an absolute persistent database path, exact HTTPS public origin, private encrypted backup directory/key, valid backup hour, approved OTP gateway or direct provider configuration when OTP is enabled, and 32+ character OTP secret; development OTP must be disabled.');process.exit(1);}
   }
   const port=Number(process.env.PORT||3000);
   if(!Number.isInteger(port)||port<0||port>65535){console.error('Invalid PORT.');process.exit(1);}
