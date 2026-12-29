@@ -6,7 +6,7 @@
 - Booking modes: NAG (packages), weight, and fixed rate.
 - Bilty printing: all requested size options; exact sizes and layouts to be confirmed during print implementation.
 - Full accounting system, including double-entry ledgers and GST billing.
-- Online and offline booking, with owner approval required for booking changes.
+- Online database-confirmed booking, with owner approval required for booking changes. Legacy offline drafts may be recovered.
 - Manifest management and PDF printing, consignment tracking.
 
 ## Finalized Step 2
@@ -20,7 +20,7 @@
 ## Delivery stages
 1. Foundation (implemented): authentication, OTP delivery adapter, branch-aware dashboard, initial database, responsive UI.
 2. Masters (partly implemented): branch and employee master UI, company-wide permanent employee IDs, Owner/Admin/Staff permissions, account activation, transfers, password reset and first-login password rotation, basic audit events. Routes, account recovery and richer audit reporting are later work. Party and vehicle masters are delivered in Step 4.3.
-3. Booking and offline sync (implemented for an open, previously authenticated browser tab): branch party and vehicle masters, IndexedDB outbox, idempotent client ID, transactional central sequence, NAG/weight/fixed-rate charges, payment-mode labels, approval queue and audit log. Offline IDs are never final references. Full offline reload and live browser testing remain pending.
+3. Database-only booking: branch party and vehicle masters, direct authenticated API writes, idempotent client ID, transactional central sequence, NAG/weight/fixed-rate charges, payment-mode labels, approval queue and audit log. New offline drafts are disabled; existing IndexedDB drafts may be recovered.
 4. Bilty and manifest PDF (Step 4.4 implemented): approved logo, A4/A5/58 mm/80 mm printing, vehicle manifest, loading, outscan, dispatch, destination inscan; Step 4.5 implements internal shipment tracking, receipt exceptions, delivery and POD.
 5. Accounts and GST (Step 4.6 foundation implemented): double-entry vouchers, chart of accounts, freight invoices, explicit receipt allocation, branch P&L and account reports. Statutory configuration, purchases, reconciliations, return filing and accounting acceptance remain pending.
 6. HR: attendance and payroll.
@@ -39,7 +39,7 @@ Technology decision for this first milestone: Node.js 24 and SQLite for simple l
 - Party master is branch-scoped; party code unique within a branch, vehicle registration unique across the company. Admin and Owner manage masters; Staff can read their own branch masters and book. Vehicle selection is optional until manifest.
 - Freight = NAG × rate, kg × rate or fixed amount, plus optional other charges. Decimal kilograms and rounded integer paise. No GST tax computation or ledger posting at this step. PAID/TO-PAY/CREDIT is a booking label.
 - Final bilty serials start at 1 or the highest existing number plus 1. Draft UUID and original capture time are retained. Final booking date is the server date in India at successful sync.
-- Local durable queue stores booking IDs, destination, goods, charges and draft data on a trusted browser. It is not encrypted or a substitute for a server backup. Automatic sync is attempted while online and authenticated; manual sync can retry flagged drafts. No unauthenticated/fully offline login. Server-side retries validated; actual offline browser flow still needs device testing.
+- Legacy local queue may contain existing unsynced drafts. It is not encrypted or a substitute for a server backup; no new bookings are staged in it. Recovery is permitted while online and authenticated. New writes require committed server acknowledgement. No offline login.
 - Owner approves or rejects every booking edit; branch, final bilty number and initial sync identity never change. Historical party details are snapshotted. Legacy unextended consignments remain viewable but cannot be edited through this UI.
 
 ## Step 4.4 implementation decisions

@@ -9,6 +9,7 @@ export function sql(text) {
     );
   return (
     text
+      .replace(/\bAS\s+([a-z][a-z0-9]*[A-Z][A-Za-z0-9]*)\b/g, (_,name)=>'AS "'+name+'"')
       .replace(
         "SET last_number=last_number+1 RETURNING",
         "SET last_number=invoice_sequences.last_number+1 RETURNING",

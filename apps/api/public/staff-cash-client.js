@@ -72,7 +72,7 @@ function showDetail(b){
  el('staff-cash-detail').hidden=false;el('staff-cash-detail').scrollIntoView({block:'nearest'});
 }
 el('staff-cash-add-deposit').onclick=()=>{
- if(busy||!selected||!ctx.canDeposit)return;hideEditors();depositState={row:{...selected},clientId:crypto.randomUUID(),payload:null};
+ if(busy||!selected||!ctx.canDeposit)return;hideEditors();depositState={row:{...selected},clientId:window.timexUuid(),payload:null};
  el('staff-cash-deposit-target').textContent=employeeName(selected.employee_id)+' · collection date '+selected.collection_day;
  deposit.elements.depositDay.value=ctx.calendarDay;deposit.elements.depositDay.min=selected.collection_day;deposit.elements.depositDay.max=ctx.calendarDay;el('staff-cash-deposit-editor').hidden=false;
  el('staff-cash-deposit-editor').scrollIntoView({block:'nearest'});
@@ -90,7 +90,7 @@ async function showCorrection(kind,r){
  hideEditors();const g=generation,eg=editorGeneration,group={...selected};const c={kind,...(kind==='COLLECTION'?{biltyNo:String(r.bilty_no),phase:r.phase}:{depositId:r.id})};
  try{
   const info=await api('staff-cash/corrections?'+new URLSearchParams(c));if(!alive(g)||editorGeneration!==eg||!selected||!matches(selected,group))return;
-  const prev=info.current;correctionState={base:c,revision:prev.correction_revision,group,requestId:crypto.randomUUID(),payload:null};
+  const prev=info.current;correctionState={base:c,revision:prev.correction_revision,group,requestId:window.timexUuid(),payload:null};
   const col=kind==='COLLECTION';
   el('staff-cash-correction-target').textContent=(col?'Bilty '+r.bilty_no+' · '+r.phase:'Deposit '+r.id)+' · '+employeeName(group.employee_id)+' · '+group.collection_day+' · Current version '+prev.correction_revision;
   for(const [key,label,show] of [['mode','mode',col],['actualAmount','amount',col],['cash','cash',!col],['upi','upi',!col]]){
@@ -110,7 +110,7 @@ async function showPaidCorrection(r){
  if(busy||!ctx.canCorrect||!selected||r.phase!=='BOOKING')return;
  hideEditors();const g=generation,eg=editorGeneration,group={...selected};
  try{const info=await api('staff-cash/paid-corrections?'+new URLSearchParams({biltyNo:String(r.bilty_no)}));if(!alive(g)||editorGeneration!==eg)return;
-  paidState={info,group,requestId:crypto.randomUUID(),payload:null};const c=info.current;
+  paidState={info,group,requestId:window.timexUuid(),payload:null};const c=info.current;
   el('staff-cash-paid-target').textContent='Bilty '+info.biltyNo+' · NAG '+info.nag+' · Current '+fmt(c.amount_paise)+' · Booking revision '+info.bookingRevision;
   paidForm.elements.rateMode.value=c.rate_mode;paidForm.elements.rate.value=(c.rate_paise/100).toFixed(2);paidForm.elements.otherCharges.value=(c.other_paise/100).toFixed(2);paidForm.elements.mode.value=c.mode;
   const show=v=>v.rate_mode+' '+fmt(v.rate_paise)+' + '+fmt(v.other_paise)+' = '+fmt(v.amount_paise)+' ('+v.mode+')';

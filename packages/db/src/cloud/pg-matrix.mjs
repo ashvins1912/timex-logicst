@@ -9,7 +9,7 @@ const scenarios=[
  ['customer-tracking','customer parcel tracking'],['hr','HR profile'],['hr-timex','TimeX attendance'],
  ['staff-cash','staff cash reconciliation'],['vendor-payments','owner vendor settlement'],['vendor-payments','vendor net debit'],
  ['reports','reports use India'],['invoice-format','invoice rounds'],['location-scope',null],
- ['pg-smoke',null],['account-controls',null],['pg-recovery',null],['pg-concurrency',null]
+ ['db-sync','real authenticated HTTP creation'],['db-sync','reconciliation activates'],['pg-smoke',null],['account-controls',null],['pg-recovery',null],['pg-concurrency',null]
 ];
 const admin=new pg.Client({connectionString:url.href});await admin.connect();
 let failures=0;

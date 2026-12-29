@@ -65,15 +65,16 @@ function OperationsPage() {
         <section id="ops-queue" className="panel recent" hidden>
           <div className="panel-head">
             <div>
-              <h2>Offline booking queue</h2>
+              <h2>Legacy booking recovery</h2>
               <p className="muted">
-                Temporary IDs are not final bilty numbers. Reconnect to sync.
+                Only older drafts appear here; new bookings require database confirmation.
               </p>
             </div>
             <button id="ops-sync" className="secondary" type="button">
-              Sync now
+              Recover legacy drafts
             </button>
           </div>
+          <button id="ops-retry-pending" className="secondary" type="button" hidden>Retry unconfirmed booking</button>
           <div className="table-wrap">
             <table>
               <thead>
@@ -89,7 +90,7 @@ function OperationsPage() {
             </table>
           </div>
           <p id="queue-empty" className="empty">
-            No pending bookings on this device.
+            No legacy drafts on this device.
           </p>
         </section>
         <section className="panel">

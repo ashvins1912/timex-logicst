@@ -42,7 +42,7 @@ parentPort.on("message", async ({ port, id, text, values, ready }) => {
       port.postMessage({});
     } else {
       const table = /^\s*INSERT INTO (\w+)/i.exec(text)?.[1];
-      if (identities.has(table)) text += " RETURNING id";
+      if (identities.has(table) && !/\bRETURNING\b/i.test(text)) text += " RETURNING id";
       const result = await client.query(text, values);
       port.postMessage({
         rows: result.rows,

@@ -5,7 +5,7 @@ const valid=(v=version)=>profile&&['Accounts','GST billing'].includes(current)&&
 const make=(tag,value,cls)=>{const n=document.createElement(tag);if(value!==undefined)n.textContent=value;if(cls)n.className=cls;return n;};
 const money=p=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format((p??0)/100);
 const date=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-const uuid=()=>crypto.randomUUID();
+const uuid=()=>window.timexUuid();
 function msg(text='',error=false){const m=el('acct-message');m.hidden=!text;m.textContent=text;m.classList.toggle('error-message',error);}
 function error(e,v){if(valid(v)){if(e.status===401)loginView();else msg(e.message,true);}}
 function clear(){context=null;unbilled=[];selected.clear();ticket++;branch.replaceChildren();el('acct-rows').replaceChildren();el('acct-head').replaceChildren();el('acct-lines').replaceChildren();el('acct-bilties').replaceChildren();el('acct-detail').hidden=true;el('acct-detail-content').replaceChildren();el('acct-detail-actions').replaceChildren();el('acct-detail-info').textContent='';quoteTicket++;courierRates=[];for(const f of [rf,vf,lf,pf,inf,cf])f.reset();msg();}

@@ -9,12 +9,12 @@ const path = process.argv[2];
 import { assertDeployModeSafe } from "./deploy-mode.js";
 assertDeployModeSafe(process.env);
 if (!process.env.DATABASE_URL || (path && !existsSync(path)))
-  throw Error("Set DATABASE_URL and optionally supply a SQLite v28-v32 snapshot.");
+  throw Error("Set DATABASE_URL and optionally supply a SQLite v28-v33 snapshot.");
 const schema = openDb(":memory:");
 const source = path ? new DatabaseSync(path, { readOnly: true }) : schema;
 source.exec("BEGIN");
 if (
-  ![28, 29, 30, 31, SCHEMA_VERSION].includes(source.prepare("PRAGMA user_version").get().user_version) ||
+  ![28, 29, 30, 31, 32, SCHEMA_VERSION].includes(source.prepare("PRAGMA user_version").get().user_version) ||
   source.prepare("PRAGMA foreign_key_check").get() ||
   source.prepare("PRAGMA integrity_check").get().integrity_check !== "ok"
 )
@@ -89,7 +89,7 @@ try {
       let count = 0;
       if (!["sessions", "rate_limits", "challenges"].includes(name)) {
         const hasTable=source.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
-        if(!hasTable&&!(source.prepare("PRAGMA user_version").get().user_version===28&&["account_period_locks","account_bank_reconciliations","github_identities"].includes(name)))throw Error("Source table missing: "+name);
+        if(!hasTable&&!(name==="api_mutations"&&source.prepare("PRAGMA user_version").get().user_version<33)&&!(source.prepare("PRAGMA user_version").get().user_version===28&&["account_period_locks","account_bank_reconciliations","github_identities"].includes(name)))throw Error("Source table missing: "+name);
         for (const row of (hasTable?source.prepare("SELECT * FROM " + table).iterate():[])) {
           const values = Object.values(row);
           await query(
@@ -117,7 +117,7 @@ try {
           [name],
         );
       if (
-        !["sessions", "challenges", "rate_limits", "security_audit"].includes(
+        !["sessions", "challenges", "rate_limits", "security_audit", "api_mutations"].includes(
           name,
         )
       )

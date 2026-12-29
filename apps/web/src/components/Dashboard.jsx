@@ -71,7 +71,7 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
   const maxPayment = Math.max(1, ...paymentSummary.map((p) => Number(p.count || 0)));
   const maxDest = Math.max(1, ...topDestinations.map((d) => Number(d.count || 0)));
   const canSyncParties =
-    !locationScoped && ["owner", "admin"].includes(employee.role);
+    !locationScoped && employee.role==="owner";
 
   async function syncParties() {
     setSyncState({ busy: true, msg: "", err: "" });

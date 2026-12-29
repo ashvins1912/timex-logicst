@@ -20,6 +20,7 @@ if (config.deployment === "vercel" && process.env.VERCEL === "1") {
     );
   }
   const directUrl = env.DATABASE_URL_UNPOOLED || env.DATABASE_URL;
+  if(env.VERCEL_ENV === "production" && missing.length)throw Error("Production configuration incomplete. Release blocked.");
   // Explicitly opt in. Never migrate a production database from a preview build.
   if (
     env.VERCEL_ENV === "production" &&
@@ -34,6 +35,14 @@ if (config.deployment === "vercel" && process.env.VERCEL === "1") {
       env: { ...env, DATABASE_URL: directUrl },
     });
     if (run.status !== 0) throw Error("Database initialization failed");
+  }
+
+  // Before publishing, reject incompatible production schema or missing database.
+  // The read-only check never runs for preview/local builds.
+  if(env.VERCEL_ENV === "production"){
+    const {verifyProductionDatabase}=await import("./release-schema.js");
+    const version=await verifyProductionDatabase(directUrl);
+    console.log("Production database schema verified:",version);
   }
 
   // Explicitly opt in one-time workbook preset into PostgreSQL during production build.

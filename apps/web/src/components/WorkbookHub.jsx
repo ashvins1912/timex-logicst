@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { api } from "../api/client";
+import { api, useData } from "../api/client";
 
 const fmtNum = (n) => new Intl.NumberFormat("en-IN").format(Number(n) || 0);
 const fmtRs = (paise) => {
@@ -184,7 +184,7 @@ function OverviewTab({ overview, isOwner }) {
   );
 }
 
-function BookingsTab({ isOwner }) {
+function BookingsTab({ isOwner, revision }) {
   const [filters, setFilters] = useState({
     q: "",
     paymentType: "",
@@ -197,22 +197,13 @@ function BookingsTab({ isOwner }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
 
-  const load = useCallback(async () => {
-    setErr("");
-    const qs = new URLSearchParams({ page: String(page), limit: "40" });
-    for (const [k, v] of Object.entries(applied)) {
-      if (v) qs.set(k, v);
-    }
-    try {
-      setData(await api("workbook/bookings?" + qs.toString()));
-    } catch (e) {
-      setErr(e.message);
-    }
-  }, [applied, page]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  useEffect(()=>{
+    let active=true;setErr("");setData(null);
+    const qs=new URLSearchParams({page:String(page),limit:"40"});
+    for(const [k,v] of Object.entries(applied))if(v)qs.set(k,v);
+    api("workbook/bookings?"+qs).then(d=>{if(active)setData(d);},e=>{if(active)setErr(e.message);});
+    return ()=>{active=false;};
+  },[applied,page,revision]);
 
   function onSubmit(e) {
     e.preventDefault();
@@ -357,12 +348,14 @@ function BookingsTab({ isOwner }) {
   );
 }
 
-function RoutesTab() {
+function RoutesTab({revision}) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   useEffect(() => {
-    api("workbook/routes").then(setData).catch((e) => setErr(e.message));
-  }, []);
+    let active=true;setErr("");
+    api("workbook/routes").then(d=>{if(active)setData(d);},e=>{if(active)setErr(e.message);});
+    return ()=>{active=false;};
+  }, [revision]);
   if (err) return <p className="error" role="alert">{err}</p>;
   if (!data) return <p role="status">Loading routes & GPS…</p>;
   return (
@@ -428,7 +421,7 @@ function RoutesTab() {
   );
 }
 
-function AttendanceTab() {
+function AttendanceTab({revision}) {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
   const [day, setDay] = useState("");
@@ -441,10 +434,10 @@ function AttendanceTab() {
     if (q) qs.set("q", q);
     if (status) qs.set("status", status);
     if (day) qs.set("day", day);
-    api("workbook/attendance?" + qs.toString())
-      .then(setData)
-      .catch((e) => setErr(e.message));
-  }, [q, status, day, page]);
+    let active=true;setErr("");setData(null);
+    api("workbook/attendance?" + qs.toString()).then(d=>{if(active)setData(d);},e=>{if(active)setErr(e.message);});
+    return ()=>{active=false;};
+  }, [q, status, day, page,revision]);
 
   return (
     <section className="panel">
@@ -527,18 +520,19 @@ function AttendanceTab() {
   );
 }
 
-function FinanceTab() {
+function FinanceTab({revision}) {
   const [rates, setRates] = useState(null);
   const [deposits, setDeposits] = useState(null);
   const [err, setErr] = useState("");
   useEffect(() => {
+    let active=true;setErr("");
     Promise.all([api("workbook/rates"), api("workbook/deposits")])
       .then(([r, d]) => {
-        setRates(r);
-        setDeposits(d);
+        if(active){setRates(r);setDeposits(d);}
       })
-      .catch((e) => setErr(e.message));
-  }, []);
+      .catch((e) => {if(active)setErr(e.message);});
+    return ()=>{active=false;};
+  }, [revision]);
   if (err) return <p className="error" role="alert">{err}</p>;
   if (!rates || !deposits) return <p role="status">Loading rates & deposits…</p>;
   return (
@@ -609,7 +603,7 @@ function FinanceTab() {
   );
 }
 
-function SheetsTab() {
+function SheetsTab({revision}) {
   const [sheets, setSheets] = useState([]);
   const [selected, setSelected] = useState("");
   const [page, setPage] = useState(1);
@@ -631,11 +625,10 @@ function SheetsTab() {
 
   useEffect(() => {
     if (!selected) return;
-    setErr("");
-    api(`workbook/sheets/${encodeURIComponent(selected)}?page=${page}&limit=30`)
-      .then(setDetail)
-      .catch((e) => setErr(e.message));
-  }, [selected, page]);
+    setErr("");setDetail(null);let active=true;
+    api(`workbook/sheets/${encodeURIComponent(selected)}?page=${page}&limit=30`).then(d=>{if(active)setDetail(d);},e=>{if(active)setErr(e.message);});
+    return ()=>{active=false;};
+  }, [selected, page,revision]);
 
   const cols = detail?.sheet?.headers?.length
     ? detail.sheet.headers.slice(0, 12)
@@ -703,9 +696,38 @@ function SheetsTab() {
   );
 }
 
+function ReconciliationTab({revision}) {
+  const {data,error,loading}=useData("workbook/reconciliation",revision);
+  const [busy,setBusy]=useState(false),[result,setResult]=useState("");
+  async function apply(activate) {
+    if(busy)return;
+    if(!window.confirm(activate?"Activate only verified pending bookings (up to 100 links/records). Historical delivery and financial rows stay on hold. Continue?":"Link exact matching source and live records?"))return;
+    setBusy(true);setResult("");
+    try{
+      const r=await api("workbook/reconciliation",{confirm:true,activate});
+      setResult(`Linked ${r.linkedNow} existing records; activated ${r.activatedNow} pending bookings. ${r.onHold} remain held for review.`);
+    }catch(e){setResult(e.message);}
+    finally{setBusy(false);}
+  }
+  if(!data)return <p role={error?"alert":"status"}>{error||"Checking database mappings…"}</p>;
+  return <section className="panel">
+    <h2>Database reconciliation</h2>
+    <p className="muted">Source archive stays unchanged. Only exact existing matches or unambiguous pending records can be linked. No delivery, payroll, GST or cash evidence is fabricated.</p>
+    {loading&&<p role="status">Refreshing mapping counts…</p>}
+    {error&&<p role="alert">{error}</p>}
+    <div className="metrics">{[["Source bookings",data.sourceBookings],["Linked",data.linked],["Exact matches",data.exactMatches],["Ready pending",data.readyPending],["Held",data.onHold]].map(([label,n])=><article className="metric" key={label}><div className="metric-top">{label}</div><strong>{fmtNum(n)}</strong></article>)}</div>
+    <div className="record-actions"><button className="secondary" disabled={busy||!data.exactMatches} onClick={()=>apply(false)}>Link exact matches</button><button className="primary" disabled={busy||!data.readyPending} onClick={()=>apply(true)}>Activate verified pending bookings</button></div>
+    {result&&<p className="notice" role="status">{result}</p>}
+    <h3>Review reasons (a booking can have multiple)</h3>
+    <div className="table-wrap"><table><thead><tr><th>Reason</th><th>Rows</th></tr></thead><tbody>{Object.entries(data.reasons).map(([reason,n])=><tr key={reason}><td>{reason}</td><td>{fmtNum(n)}</td></tr>)}</tbody></table></div>
+    <h3>Screen / database coverage</h3>
+    <div className="table-wrap"><table><thead><tr><th>Screen</th><th>Archive table / rows</th><th>Live table / rows</th><th>Mapping rule</th></tr></thead><tbody>{data.domains.map(d=><tr key={d.screen}><td>{d.screen}</td><td>{d.archive} · {fmtNum(d.archiveRows)}</td><td>{d.live} · {fmtNum(d.liveRows)}</td><td>{d.note}</td></tr>)}</tbody></table></div>
+  </section>;
+}
+
 export default function WorkbookHub({ employee, revision, go }) {
   const isOwner = employee?.role === "owner";
-  const canSeed = ["owner", "admin"].includes(employee?.role);
+  const canSeed = isOwner;
   const [tab, setTab] = useState("overview");
   const [status, setStatus] = useState(null);
   const [overview, setOverview] = useState(null);
@@ -713,18 +735,11 @@ export default function WorkbookHub({ employee, revision, go }) {
   const [syncMsg, setSyncMsg] = useState("");
   const [syncing, setSyncing] = useState(false);
 
-  const load = useCallback(() => {
-    Promise.all([api("workbook/status"), api("workbook/overview")])
-      .then(([s, o]) => {
-        setStatus(s);
-        setOverview(o);
-      })
-      .catch((e) => setErr(e.message));
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [revision, load]);
+  useEffect(()=>{
+    let active=true;setErr("");
+    Promise.all([api("workbook/status"),api("workbook/overview")]).then(([s,o])=>{if(active){setStatus(s);setOverview(o);}},e=>{if(active)setErr(e.message);});
+    return ()=>{active=false;};
+  },[revision]);
 
   async function syncParties() {
     setSyncing(true);
@@ -735,7 +750,6 @@ export default function WorkbookHub({ employee, revision, go }) {
       setSyncMsg(
         `Synced parties: ${res.inserted} added, ${res.enriched} enriched, ${res.cityUpdated} cities fixed, ${res.reassigned} branch assignments updated (${fmtNum(res.totalParties)} total).`,
       );
-      load();
     } catch (e) {
       setErr(e.message || "Party sync failed.");
     } finally {
@@ -746,10 +760,9 @@ export default function WorkbookHub({ employee, revision, go }) {
   const tabs = [
     ["overview", "Overview"],
     ["bookings", "To-Pay Bookings"],
-    ["routes", "Routes & GPS"],
-    ["attendance", "Attendance"],
+    ...(isOwner ? [["routes", "Routes & GPS"],["attendance", "Attendance"]] : []),
     ...(isOwner ? [["finance", "Rates & Deposits"]] : []),
-    ["sheets", "All Sheets Archive"],
+    ...(isOwner ? [["reconciliation","DB Reconciliation"],["sheets", "All Sheets Archive"]] : []),
   ];
 
   return (
@@ -765,7 +778,7 @@ export default function WorkbookHub({ employee, revision, go }) {
         {status?.preset ? (
           <div className="record-actions">
             <span className="record-status is-active wb-lock-badge">
-              Preset Locked · {fmtNum(status.counts?.archivedRows)} rows
+              Preset Locked · {fmtNum(isOwner?status.counts?.archivedRows:status.counts?.bookings)} rows
             </span>
             {canSeed && (
               <button
@@ -802,7 +815,7 @@ export default function WorkbookHub({ employee, revision, go }) {
               Open One-Time Seed Operation
             </button>
           ) : (
-            <span>Ask an Owner or Admin to run the one-time seed operation.</span>
+            <span>Ask an Owner to run the one-time seed operation.</span>
           )}
         </div>
       )}
@@ -834,11 +847,12 @@ export default function WorkbookHub({ employee, revision, go }) {
       </div>
 
       {tab === "overview" && <OverviewTab overview={overview} isOwner={isOwner} />}
-      {tab === "bookings" && <BookingsTab isOwner={isOwner} />}
-      {tab === "routes" && <RoutesTab />}
-      {tab === "attendance" && <AttendanceTab />}
-      {tab === "finance" && isOwner && <FinanceTab />}
-      {tab === "sheets" && <SheetsTab />}
+      {tab === "bookings" && <BookingsTab isOwner={isOwner} revision={revision}/> }
+      {tab === "routes" && isOwner && <RoutesTab revision={revision}/>}
+      {tab === "attendance" && isOwner && <AttendanceTab revision={revision}/>}
+      {tab === "finance" && isOwner && <FinanceTab revision={revision}/>}
+      {tab === "sheets" && isOwner && <SheetsTab revision={revision}/>}
+      {tab === "reconciliation" && isOwner && <ReconciliationTab revision={revision}/>}
     </section>
   );
 }

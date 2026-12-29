@@ -358,7 +358,7 @@ export async function wheelseyeWebhookRoute(db, req, payload, { secretKey } = {}
   return { ok: true, vehiclesUpdated: updated, checkpointsAdded: checkpoints };
 }
 
-export async function wheelseyeRoutes(
+export function wheelseyeRoutes(
   db,
   employee,
   method,
@@ -584,6 +584,7 @@ export async function wheelseyeRoutes(
 
   // Live API Sync from WheelsEye (supports both env and UI-encrypted token)
   if (method === "POST" && path === "/api/integrations/wheelseye/sync") {
+    return (async()=>{
     const token = resolveApiToken(cfg, secretKey);
     if (!token) {
       const msg =
@@ -662,6 +663,7 @@ export async function wheelseyeRoutes(
       vehiclesUpdated: updated,
       checkpointsAdded: checkpoints,
     };
+    })();
   }
 
   // Import telemetry JSON snapshot manually

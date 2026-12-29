@@ -55,3 +55,8 @@
 .wb-confirm-box input{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:8px;padding:10px 12px;max-width:340px}
 @media(max-width:700px){.wb-mode-grid{grid-template-columns:1fr}.wb-head-actions{width:100%}}
 
+
+.sync-loader{display:inline-flex;align-items:center;gap:.4rem;font-size:.8rem;color:var(--muted,currentColor)}
+.sync-spinner{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:timex-spin .8s linear infinite}
+@keyframes timex-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.sync-spinner{animation:none}}

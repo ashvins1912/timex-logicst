@@ -8,7 +8,7 @@ test('serverless parsed login + OTP verification creates an authenticated sessio
   t.after(()=>db.close());
   // Use the same schema, and exercise the PostgreSQL rate-limit branch's upsert on SQLite.
   db.dialect = 'postgres';
-  db.exec("CREATE TABLE timex_meta(version INTEGER,revision INTEGER); INSERT INTO timex_meta VALUES(32,1)");
+  db.exec("CREATE TABLE timex_meta(version INTEGER,revision INTEGER); INSERT INTO timex_meta VALUES(33,1)");
   db.prepare("INSERT INTO employees(id,name,password_hash,otp_destination,role) VALUES(?,?,?,?,?)")
     .run('TEST-OWNER','Test Owner',hashPassword('local-test-password'),'owner@example.invalid','owner');
   let otp;

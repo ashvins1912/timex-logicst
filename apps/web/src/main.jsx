@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { modules, available } from "./nav.js";
-import { prefs, api, signal, invalidate, loginView } from "./api/client.js";
+import { prefs, api, signal, invalidate, resetRequests, loginView } from "./api/client.js";
 import { Login, Password, Tracking } from "./components/Access.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 const Masters = lazy(() => import("./components/Masters.jsx"));
@@ -25,7 +25,8 @@ function Workspace({ employee, toggle, revision, warning }) {
     [branch, setBranch] = useState(""),
     [refresh, setRefresh] = useState(0),
     [update, setUpdate] = useState(false),
-    [failure, setFailure] = useState("");
+    [failure, setFailure] = useState(""), [network, setNetwork] = useState(0);
+  useEffect(()=>{const listen=e=>setNetwork(e.detail);window.addEventListener("timex:network",listen);return ()=>window.removeEventListener("timex:network",listen);},[]);
   const dirty = useRef(false);
   const business = ![
     "Dashboard",
@@ -86,6 +87,7 @@ function Workspace({ employee, toggle, revision, warning }) {
       <main>
         <header className="topbar">
           <strong>{page}</strong>
+          {network>0 && <span className="sync-loader" role="status"><span aria-hidden="true" className="sync-spinner"/> Synchronizing…</span>}
           <div className="top-actions">
             <button
               className="theme"
@@ -185,7 +187,7 @@ function App() {
   }
   function clear() {
     ticket.current++;
-    invalidate();
+    resetRequests();
     tag.current = "";
     setEmployee(null);
     setWarning("");
