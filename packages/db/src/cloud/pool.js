@@ -1,3 +1,4 @@
+import { databaseUrl } from "./transport.js";
 import { parentPort } from "node:worker_threads";
 import pg from "pg";
 for (const type of [20, 1700])
@@ -9,7 +10,7 @@ for (const type of [20, 1700])
 const poolSize=Number(process.env.TIMEX_PG_POOL_MAX??3);
 if(!Number.isInteger(poolSize)||poolSize<1||poolSize>10)throw Error("Invalid TIMEX_PG_POOL_MAX");
 const pool = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: databaseUrl(process.env.DATABASE_URL),
   max: poolSize,
   connectionTimeoutMillis: 6000,
   idleTimeoutMillis: 10000,

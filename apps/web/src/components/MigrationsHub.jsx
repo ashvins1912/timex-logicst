@@ -257,7 +257,7 @@ export default function MigrationsHub({ employee, revision }) {
           <p className="eyebrow">DEPLOYMENT &amp; DATABASE OPS</p>
           <h1>Deploy &amp; SQL Migrations</h1>
           <p className="muted">
-            Run one-time workbook seeding, control Retain vs. Fresh deploy mode, export SQL snapshots, and validate migrations.
+            Check deployment readiness, review history and manage one-time workbook imports.
           </p>
         </div>
         <div className="wb-head-actions">
@@ -310,9 +310,9 @@ export default function MigrationsHub({ employee, revision }) {
       <div className="wb-tabs" role="tablist" aria-label="Migration views">
         {[
           ["seed", isSeeded ? "One-Time Seed (Locked)" : "One-Time Seed"],
-          ["overview", "SQL Snapshots"],
+          ...(isOwner ? [["overview", "SQL Snapshots"]] : []),
           ["tables", "Table Counts"],
-          ...(isOwner ? [["runner", "SQL Migration Runner"], ["fresh", "Fresh Deployment Reset"]] : []),
+          ...(isOwner && status?.canExecuteSql && status?.canResetFresh ? [["runner", "SQL Migration Runner"], ["fresh", "Fresh Deployment Reset"]] : []),
           ["history", `History (${history.length})`],
         ].map(([id, label]) => (
           <button
@@ -457,7 +457,7 @@ export default function MigrationsHub({ employee, revision }) {
         </div>
       )}
 
-      {tab === "overview" && (
+      {tab === "overview" && isOwner && (
         <div className="wb-stack">
           <section className="panel">
             <h2>Deployment Mode Policy</h2>
@@ -535,7 +535,7 @@ export default function MigrationsHub({ employee, revision }) {
         </section>
       )}
 
-      {tab === "runner" && isOwner && (
+      {tab === "runner" && isOwner && status?.canExecuteSql && (
         <section className="panel">
           <h2>Transactional SQL Migration Runner (Owner)</h2>
           <p className="muted">
@@ -603,7 +603,7 @@ export default function MigrationsHub({ employee, revision }) {
         </section>
       )}
 
-      {tab === "fresh" && isOwner && (
+      {tab === "fresh" && isOwner && status?.canResetFresh && (
         <section className="panel">
           <h2>Controlled Fresh Deployment Reset (Owner)</h2>
           <p className="muted">

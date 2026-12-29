@@ -1,3 +1,4 @@
+import { databaseUrl } from "./transport.js";
 import {SCHEMA_VERSION} from "../schema-version.js";
 // Export a consistent snapshot to a NEW SQLite file on an administrator's machine.
 import { openSync, closeSync, linkSync, unlinkSync } from "node:fs";
@@ -8,7 +9,7 @@ const target = process.argv[2];
 if (!target || !process.env.DATABASE_URL || process.env.VERCEL)
   throw Error("Run privately with DATABASE_URL and a new SQLite path");
 const tmp = target + "." + randomUUID() + ".partial";
-const remote = new pg.Client({ connectionString: process.env.DATABASE_URL });
+const remote = new pg.Client({ connectionString: databaseUrl(process.env.DATABASE_URL) });
 await remote.connect();
 let db;
 try {

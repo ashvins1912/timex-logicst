@@ -1,3 +1,4 @@
+import { databaseUrl } from "./transport.js";
 import { settings } from "./settings.js";
 import { missingSettings } from "./environment.js";
 import { spawnSync } from "node:child_process";
@@ -21,6 +22,10 @@ if (config.deployment === "vercel" && process.env.VERCEL === "1") {
   }
   const directUrl = env.DATABASE_URL_UNPOOLED || env.DATABASE_URL;
   if(env.VERCEL_ENV === "production" && missing.length)throw Error("Production configuration incomplete. Release blocked.");
+  if (env.VERCEL_ENV === "production") {
+    databaseUrl(env.DATABASE_URL);
+    databaseUrl(directUrl);
+  }
   // Explicitly opt in. Never migrate a production database from a preview build.
   if (
     env.VERCEL_ENV === "production" &&

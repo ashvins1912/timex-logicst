@@ -1,3 +1,4 @@
+import { databaseUrl } from "./transport.js";
 import {SCHEMA_VERSION} from "../schema-version.js";
 import {upgradeSchema} from "./migrations.js";
 import pg from "pg";
@@ -19,7 +20,7 @@ if (
   source.prepare("PRAGMA integrity_check").get().integrity_check !== "ok"
 )
   throw Error("Invalid source or version");
-const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+const client = new pg.Client({ connectionString: databaseUrl(process.env.DATABASE_URL) });
 await client.connect();
 const query = (q, values) => client.query(q, values);
 const quote = (name) => '"' + name.replaceAll('"', '""') + '"';

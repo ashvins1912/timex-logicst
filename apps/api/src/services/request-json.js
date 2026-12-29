@@ -24,7 +24,7 @@ export async function readJsonBody(req, limit = 8192) {
   if (typeof data === 'string' || data instanceof Uint8Array) {
     const bytes = Buffer.from(data);
     if (bytes.length > limit) throw fail(413, 'Request too large.');
-    try { data = JSON.parse(bytes.toString('utf8')); }
+    try { data = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes)); }
     catch { throw fail(400, 'Invalid request.'); }
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw fail(400, 'Invalid request.');
@@ -33,5 +33,18 @@ export async function readJsonBody(req, limit = 8192) {
   catch { throw fail(400, 'Invalid request.'); }
   if (typeof encoded !== 'string') throw fail(400, 'Invalid request.');
   if (Buffer.byteLength(encoded) > limit) throw fail(413, 'Request too large.');
+  validateObject(data, 0);
   return data;
+}
+
+function validateObject(value, depth) {
+  if (depth > 32) throw fail(400, 'Request nesting limit exceeded.');
+  if (typeof value === 'number' && !Number.isFinite(value)) throw fail(400, 'Invalid number.');
+  if (typeof value === 'string' && value.includes('\0')) throw fail(400, 'Invalid text.');
+  if (!value || typeof value !== 'object') return;
+  for (const key of Object.keys(value)) {
+    if (['__proto__','constructor','prototype'].includes(key) || key.includes('\0'))
+      throw fail(400, 'Invalid field name.');
+    validateObject(value[key], depth + 1);
+  }
 }

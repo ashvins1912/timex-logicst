@@ -4,7 +4,7 @@ import {randomBytes} from 'node:crypto';
 const url=new URL(process.env.DATABASE_URL);
 if(process.env.TIMEX_DISPOSABLE_DB!=='yes'||process.env.VERCEL||!['localhost','127.0.0.1'].includes(url.hostname))throw Error('Matrix requires a disposable localhost PostgreSQL service');
 const scenarios=[
- ['accounting','branch accounting'],['accounting','Courier billing'],['accounting','Accountant separate login'],
+ ['dashboard-ranking','combined rankings'],['accounting','branch accounting'],['accounting','Courier billing'],['accounting','Accountant separate login'],
  ['manifest','manifest selection'],['operations','master permissions'],['credit-rates','credit tariff'],
  ['customer-tracking','customer parcel tracking'],['hr','HR profile'],['hr-timex','TimeX attendance'],
  ['staff-cash','staff cash reconciliation'],['vendor-payments','owner vendor settlement'],['vendor-payments','vendor net debit'],

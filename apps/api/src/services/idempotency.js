@@ -2,8 +2,9 @@ import { createHmac } from "node:crypto";
 const fail = (status, message) => Object.assign(Error(message), { status });
 const canonical = (x) => Array.isArray(x) ? x.map(canonical) :
   x && typeof x === "object" ? Object.fromEntries(Object.keys(x).sort().map(k => [k, canonical(x[k])])) : x;
-export function mutationKey(req) {
+export function mutationKey(req, required = false) {
   const key = req.headers["idempotency-key"];
+  if (key === undefined && required) throw fail(400, "Idempotency-Key is required.");
   if (key === undefined) return null; // Existing offline/domain-specific clients remain compatible.
   if (typeof key !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key))
     throw fail(400, "Invalid Idempotency-Key.");
