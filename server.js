@@ -159,7 +159,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(req.method==='POST'&&path==='/api/logout'){const {raw,employee}=auth(req);db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sha(raw));securityAudit(db,employee.id,'logout','employee');return json(res,200,{ok:true},{'Set-Cookie':cookie('',secure,0)});}
       if(req.method==='GET'&&path==='/api/me'){
         const {employee}=auth(req);
-        const revision=postgres?db.prepare('SELECT revision FROM timex_meta WHERE version=28').get().revision:
+        const revision=postgres?db.prepare('SELECT revision FROM timex_meta').get().revision:
           [db.prepare('PRAGMA data_version').get().data_version,db.prepare('SELECT total_changes() n').get().n].join('.');
         const tag='"'+createHmac('sha256',otpSecret).update(JSON.stringify([employee,revision])).digest('hex')+'"';
         res.setHeader('ETag',tag);
