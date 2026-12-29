@@ -171,7 +171,7 @@ test('selected location permissions isolate bookings, inbound deliveries, prints
   assert.equal(db.prepare("SELECT conname FROM pg_constraint WHERE contype='f' AND NOT convalidated").all().length,0);
   // Trusted local PostgreSQL operator may update the existing owner's contact
   // only with the current password; failure leaves sessions and contact intact.
-  const cli=(pw)=>spawnSync(process.execPath,['configure-owner-otp.js','--postgres'],{
+  const cli=(pw)=>spawnSync(process.execPath,['apps/api/src/cli/configure-owner-otp.js','--postgres'],{
    cwd:new URL('..',import.meta.url),
    env:{...process.env,TIMEX_OWNER_ID:'OWNER',TIMEX_OWNER_PASSWORD:pw,TIMEX_OWNER_OTP_DESTINATION:'updated@example.invalid',TIMEX_OWNER_OTP_SECONDARY:''},
    encoding:'utf8',timeout:30000
@@ -179,7 +179,7 @@ test('selected location permissions isolate bookings, inbound deliveries, prints
   assert.equal(cli('incorrect-password').status,1);
   assert.equal(db.prepare("SELECT otp_destination FROM employees WHERE id='OWNER'").get().otp_destination,'owner@example.com');
   assert.equal((await req('me',undefined,owner)).status,200);
-  assert.equal(cli(password).status,0);
+  const updated=cli(password);assert.equal(updated.status,0,updated.stderr||updated.stdout);
   assert.equal(db.prepare("SELECT otp_destination FROM employees WHERE id='OWNER'").get().otp_destination,'updated@example.invalid');
   assert.equal((await req('me',undefined,owner)).status,401);
   assert.ok(db.prepare("SELECT id FROM security_audit WHERE action='owner_otp_contacts_updated'").get());
