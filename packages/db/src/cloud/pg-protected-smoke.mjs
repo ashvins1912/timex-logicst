@@ -24,7 +24,7 @@ try {
     async get(path,opts){
       assert.equal(opts.useCache,false);
       if(corrupt) archived[archived.length-1]^=1;
-      return {statusCode:200,blob:{size:archived.length},stream:Readable.from([archived])};
+      return {statusCode:200,blob:{size:0},stream:Readable.from([archived])};
     }
   };
   const run=()=>protectedRelease(url.href,key,store);

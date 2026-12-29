@@ -1,4 +1,6 @@
-import {mkdtemp,rm} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
+import {mkdtemp,rm,stat} from 'node:fs/promises';
 import {createReadStream,createWriteStream} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,6 +12,12 @@ import {databaseUrl} from './transport.js';
 import {snapshot} from './snapshot.js';
 import {upgradeSchema} from './migrations.js';
 import {createEncryptedBackup,restoreEncryptedBackup} from '../../../../apps/api/src/services/backup.js';
+
+async function checksum(file) {
+  const hash=createHash('sha256');
+  for await(const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
 
 async function verifyArchive(client,dir,key,storage,stage) {
   const plain=join(dir,'snapshot.sqlite');
@@ -34,11 +42,20 @@ async function verifyArchive(client,dir,key,storage,stage) {
   });
   if(result.pathname!==path) throw Error('Archive path mismatch');
   stage("private readback");
-  const read=await storage.get(path,{access:'private',useCache:false,abortSignal:AbortSignal.timeout(60000)});
-  stage("readback metadata");
-  if(read?.statusCode!==200 || read.blob.size!==archive.size) throw Error('Backup readback failed');
+  let read;
+  for(const wait of [0,500,1500,3000]) {
+    if(wait) await delay(wait);
+    read=await storage.get(path,{access:'private',useCache:false,abortSignal:AbortSignal.timeout(60000)});
+    if(read) break;
+  }
+  if(read?.statusCode!==200 || !read.stream) throw Error('Backup readback failed');
+  // Chunked downloads may omit Content-Length. Verify the actual bytes.
+  stage("readback bytes");
   const downloaded=join(dir,'download.timexbak');
   await pipeline(read.stream,createWriteStream(downloaded,{flags:'wx',mode:0o600}));
+  if((await stat(downloaded)).size!==archive.size ||
+      await checksum(downloaded)!==await checksum(join(dir,archive.name)))
+    throw Error('Backup readback mismatch');
   const restored=join(dir,'restored.sqlite');
   stage("archive restore");
   await restoreEncryptedBackup(downloaded,restored,key);
