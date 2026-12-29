@@ -3,7 +3,7 @@ export const modules = [
   [
     "Bilty booking",
     "▤",
-    "NAG, weight and fixed-rate bookings; temporary offline IDs and company-wide final numbers.",
+    "NAG, weight and fixed-rate bookings; database-confirmed company-wide numbers.",
   ],
   ["Manifest", "⇄", "Vehicle manifests, dispatch and PDF printing."],
   ["Tracking", "◎", "Consignment tracking and delivery updates."],

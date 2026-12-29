@@ -101,9 +101,15 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
     let authStage;
     try {
       const url=new URL(req.url,'http://localhost');const path=url.pathname;
-      const mutate=(actor,payload,handler)=>req.method==='POST'
-        ? idempotentMutation(db,actor,path+url.search,payload,mutationKey(req),otpSecret,handler)
-        : handler(db);
+      const mutate=(actor,payload,handler)=>{
+        if(req.method!=='POST')return handler(db);
+        const key=mutationKey(req);
+        const result=idempotentMutation(db,actor,path+url.search,payload,key,otpSecret,handler);
+        // Only acknowledge after the receipt and business transaction have committed.
+        // A replay proves the original committed operation; errors never acknowledge.
+        if(key&&result!==undefined)res.setHeader('X-TimeX-DB-Commit',key);
+        return result;
+      };
       if(req.method==='POST'&&(['cross-site','same-site'].includes(req.headers['sec-fetch-site'])||(publicOrigin&&req.headers.origin&&req.headers.origin!==publicOrigin)))throw fail(403,'Cross-site requests blocked.');
       if(req.method==='GET'&&path==='/api/security/messaging'){
         requireOwner(auth(req).employee);
@@ -499,7 +505,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         if(result!==undefined)return json(res,200,result);
       }
       json(res,404,{error:'Not found'});
-    }catch(e){const status=e.status||500;if(!res.headersSent)json(res,status,{error:e.status?e.message:'Something went wrong.',...(status>=500?{requestId}:{})},status===503?{'Retry-After':'5'}:{});else res.end();if(status>=500)console.error(JSON.stringify({event:'request_failure',requestId,module:moduleName,stage:authStage||'request',status,code:typeof e.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(e.code)?e.code:'UNEXPECTED'}));}
+    }catch(e){const status=e.status||500;if(!res.headersSent){res.removeHeader?.('X-TimeX-DB-Commit');json(res,status,{error:e.status?e.message:'Something went wrong.',...(status>=500?{requestId}:{})},status===503?{'Retry-After':'5'}:{});}else res.end();if(status>=500)console.error(JSON.stringify({event:'request_failure',requestId,module:moduleName,stage:authStage||'request',status,code:typeof e.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(e.code)?e.code:'UNEXPECTED'}));}
   });
   if(postgres)return server;
   server.on('listening',()=>backups.start());server.on('close',()=>{backups.stop().finally(()=>db.close());});return server;

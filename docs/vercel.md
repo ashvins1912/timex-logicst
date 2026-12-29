@@ -66,7 +66,7 @@ Edit timex.properties.json or set environment overrides and redeploy.
 
 For local React against PostgreSQL choose TIMEX_LOCAL_DATABASE=postgres and provide DATABASE_URL. This is separate from hosted deployment settings. In proxy mode configure the origin to match the frontend. Keep the operator secrets on the backend.
 
-The browser rechecks the authenticated /api/me revision on focus, reconnection and visible-tab polling. A matching ETag yields 304. Credentials, operational lists and financial data stay out of localStorage. Existing offline booking drafts remain in IndexedDB until synchronized. Use trusted devices, sync pending drafts before switching deployments and verify the queue is empty before deleting browser data. The operations screens use React markup with the existing business controllers for actions and offline sync. Editors can prompt for refresh rather than losing unsaved input.
+The browser rechecks the authenticated /api/me revision on focus, reconnection and visible-tab polling. A matching ETag yields 304. Credentials, operational lists and financial data stay out of localStorage. New bookings write directly to the authenticated API and require a committed receipt. Existing legacy IndexedDB drafts remain recoverable until synchronized; use trusted devices and verify the legacy queue is empty before deleting browser data. The operations screens use React markup with the same database-write controllers. Editors can prompt for refresh rather than losing unsaved input.
 
 ## Move the data or recover
 
@@ -102,3 +102,7 @@ The target is approximate. The encoder reduces dimensions until the target is me
 ## First build without environment variables
 
 The project pins Node 24.x. When TIMEX_PUBLIC_ORIGIN is omitted, production uses the Vercel project production hostname and previews use the deployment hostname. For a custom domain set the exact HTTPS origin explicitly. A missing or invalid configuration builds the UI with a setup notice. The API returns HTTP 503 until its database, trusted origin and OTP settings are configured. Check the warnings in the build log, complete the settings above and redeploy. A missing PDF secret disables rendering independently. A successful frontend build alone does not verify the database or sign-in.
+
+### Production schema release gate
+
+Production builds now verify the configured database schema with a read-only query before publishing. If migration is disabled and the database is older than the application, the build fails instead of replacing the active deployment. Perform a verified backup and approved migration before retrying. Preview builds never migrate production data.

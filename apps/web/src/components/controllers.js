@@ -1,4 +1,4 @@
-import {uuid} from "../../../api/public/request-client.js";
+import {uuid,createBookingWriter} from "../../../api/public/request-client.js";
 import { api, signal, loginView, prefs } from "../api/client.js";
 export function install(profile) {
   const listeners = new AbortController(),

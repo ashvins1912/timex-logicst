@@ -1,4 +1,4 @@
-/* Client-side operations + IndexedDB outbox. Authentication stays server-side. */
+/* Database-only business writes; IndexedDB is retained solely to recover existing legacy drafts. */
 (()=>{
 const pages=['Party Master','Vehicle Master','Credit Rate Master','Bilty booking','Approvals'];
 const get=id=>document.getElementById(id);
@@ -8,18 +8,19 @@ const text=(tag,value,cls='')=>{const el=document.createElement(tag);el.textCont
 const rupee=paise=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(Number(paise)/100);
 const decimal=(n,places)=>String((Number(n)/10**places).toFixed(places));
 const apiCall=(path,data)=>api(path,data);
+// In both the local and bundled React controller, use the same direct-write helper.
+let bookingWriter;
+const writer=()=>bookingWriter??=createBookingWriter({request:apiCall});
+const pendingBooking=()=>Boolean(profile&&bookingWriter?.pending(profile.id));
+function renderPending(){const button=get('ops-retry-pending');button.hidden=!pendingBooking();}
+
 const currentView=(ticket=version)=>profile&&current===page&&viewVersion===ticket&&!get('operations-page').hidden;
 function notice(message='',bad=false){const e=get('ops-message');e.textContent=message;e.hidden=!message;e.classList.toggle('error-message',bad);}
-function openStore(){return new Promise((resolve,reject)=>{if(!window.indexedDB)return reject(new Error('Offline storage is unavailable on this browser.'));const req=indexedDB.open('timex-booking-outbox-v1',1);req.onupgradeneeded=()=>{const store=req.result.createObjectStore('drafts',{keyPath:'clientId'});store.createIndex('employeeId','employeeId');};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(new Error('Cannot open local booking queue.'));});}
-async function storeAction(mode,fn){const db=await openStore();return new Promise((resolve,reject)=>{let result;const t=db.transaction('drafts',mode);const request=fn(t.objectStore('drafts'));request.onsuccess=()=>{result=request.result;};t.oncomplete=()=>{db.close();resolve(result);};t.onerror=t.onabort=()=>{db.close();reject(new Error('Could not save or read local booking queue.'));};});}
+function openStore(){return new Promise((resolve,reject)=>{if(!window.indexedDB)return resolve(null);const req=indexedDB.open('timex-booking-outbox-v1',1);req.onupgradeneeded=()=>{const store=req.result.createObjectStore('drafts',{keyPath:'clientId'});store.createIndex('employeeId','employeeId');};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(new Error('Cannot open local booking queue.'));});}
+async function storeAction(mode,fn){const db=await openStore();if(!db){if(mode==='readonly')return [];throw Error('Legacy draft storage unavailable.');}return new Promise((resolve,reject)=>{let result;const t=db.transaction('drafts',mode);const request=fn(t.objectStore('drafts'));request.onsuccess=()=>{result=request.result;};t.oncomplete=()=>{db.close();resolve(result);};t.onerror=t.onabort=()=>{db.close();reject(new Error('Could not save or read local booking queue.'));};});}
 const getDrafts=id=>storeAction('readonly',s=>s.index('employeeId').getAll(id));
 const putDraft=d=>storeAction('readwrite',s=>s.put(d));
 const deleteDraft=id=>storeAction('readwrite',s=>s.delete(id));
-function queueNew(draft){return openStore().then(db=>new Promise((resolve,reject)=>{
- const tx=db.transaction('drafts','readwrite'),store=tx.objectStore('drafts'),count=store.index('employeeId').count(draft.employeeId);let full=false;
- count.onsuccess=()=>{if(count.result>=100){full=true;tx.abort();}else store.add(draft);};
- tx.oncomplete=()=>{db.close();resolve();};tx.onerror=tx.onabort=()=>{db.close();reject(Error(full?'Offline queue limit reached (100). Reconnect and sync before booking more.':'Could not save booking to local queue.'));};
-}));}
 async function discardDraft(draft){
  if(syncing||!currentView()||profile.id!==draft.employeeId)return;
  if(!confirm('Discard only this local draft? Confirm you have checked that the shipment was not saved on the server. This cannot undo a server booking.'))return;
@@ -29,7 +30,7 @@ async function discardDraft(draft){
 async function refreshQueue(){
  if(!profile||page!=='Bilty booking'||!currentView())return;const id=profile.id,ticket=version;
  try{const pending=await getDrafts(id);if(!currentView(ticket)||profile.id!==id)return;queueView=pending;get('queue-body').replaceChildren();
- for(const draft of pending){const tr=document.createElement('tr');const accessibleBranch=profile.role==='owner'||profile.branch_id===draft.payload.branchId;for(const val of ['TMP-'+draft.clientId,accessibleBranch?draft.payload.destination:'—',accessibleBranch?String(draft.payload.nag):'—',accessibleBranch?((draft.error||'Pending sync')+(Date.now()-Date.parse(draft.payload.capturedAt)>7*86400000?' · Older than 7 days; resolve promptly':'')):'Assigned branch changed; contact the owner'])tr.append(text('td',val));const action=text('td','');if(accessibleBranch&&profile.role==='owner'&&draft.payload.paymentMode==='CREDIT'&&/credit rate/i.test(draft.error||''))action.append(button('Review rate',()=>reviewQueuedRate(draft)));if(accessibleBranch&&draft.payload.paymentMode==='PAID'&&!draft.payload.paymentStatus&&draft.error==='Select CASH or UPI for PAID booking.')for(const mode of ['CASH','UPI'])action.append(button('Record '+mode,()=>reviewQueuedPayment(draft,mode)));if(accessibleBranch&&draft.error)action.append(button('Discard local draft',()=>discardDraft(draft)));tr.append(action);get('queue-body').append(tr);}
+ for(const draft of pending){const tr=document.createElement('tr');const accessibleBranch=profile.role==='owner'||profile.branch_id===draft.payload.branchId;for(const val of ['TMP-'+draft.clientId,accessibleBranch?draft.payload.destination:'—',accessibleBranch?String(draft.payload.nag):'—',accessibleBranch?((draft.error||'Legacy draft — database confirmation pending')+(Date.now()-Date.parse(draft.payload.capturedAt)>7*86400000?' · Older than 7 days; resolve promptly':'')):'Assigned branch changed; contact the owner'])tr.append(text('td',val));const action=text('td','');if(accessibleBranch&&profile.role==='owner'&&draft.payload.paymentMode==='CREDIT'&&/credit rate/i.test(draft.error||''))action.append(button('Review rate',()=>reviewQueuedRate(draft)));if(accessibleBranch&&draft.payload.paymentMode==='PAID'&&!draft.payload.paymentStatus&&draft.error==='Select CASH or UPI for PAID booking.')for(const mode of ['CASH','UPI'])action.append(button('Record '+mode,()=>reviewQueuedPayment(draft,mode)));if(accessibleBranch&&draft.error)action.append(button('Discard local draft',()=>discardDraft(draft)));tr.append(action);get('queue-body').append(tr);}
  get('queue-empty').hidden=pending.length>0;get('ops-sync').disabled=syncing;
  }catch(e){notice(e.message,true);}
 }
@@ -72,7 +73,7 @@ async function sync(manual=false){
    if(scope!==null&&draft.payload.branchId!==scope)continue;
    if(draft.error&&!manual)continue;
    let response;
-   try{response=await apiCall('bookings',draft.payload);}
+   try{response=await apiCall('bookings',draft.payload);if(!response?.booking?.id||!response.booking.bilty_no)throw Error('Legacy booking not confirmed by the database.');}
    catch(e){if(e.status===401){if(profile?.id===owner)loginView();break;}if(e.status===403||e.status===400||e.status===409||e.status===404){await putDraft({...draft,error:e.message});continue;}break;}
    // A response may arrive after logout. It is safe to remove *that* confirmed draft, but not to update another user's UI.
    await deleteDraft(draft.clientId);success++;if(profile?.id===owner)lastReceipt='TMP-'+draft.clientId+' → Bilty '+response.booking.bilty_no;
@@ -81,7 +82,7 @@ async function sync(manual=false){
  finally{syncing=false;if(profile?.id===owner&&currentView()&&page==='Bilty booking'){await refreshQueue();if(success){notice(success+' booking(s) synced. '+lastReceipt);await loadRows(false);}else if(manual)notice('Sync finished. Any unresolved drafts remain in the queue.');}else if(profile?.id===owner&&success&&current==='Dashboard')dashboard().catch(()=>{});}
 }
 window.addEventListener('online',()=>{warm();if(currentView())loadRows(false);});
-window.addEventListener('offline',()=>{if(currentView())notice('Offline. New bookings can be queued using the already loaded masters.');});
+window.addEventListener('offline',()=>{if(currentView())notice('Offline. Database writes are unavailable; nothing new is saved on this device.',true);});
 setInterval(()=>sync(false),30000);
 function clear(){context=null;contextOwner=null;rows=[];page='';queueView=[];editState=null;lastReceipt='';bookingFilters={};bookingMeta=null;bookingPage=1;loadGeneration++;get('ops-fields').replaceChildren();get('ops-body').replaceChildren();get('queue-body').replaceChildren();get('ops-editor').hidden=true;get('ops-message').textContent='';}
 async function loadCourierLanes(){
@@ -102,10 +103,10 @@ function open(name,ticket){
  bookingFilters={};bookingMeta=null;bookingPage=1;get('booking-filters').reset();
  const booking=name==='Bilty booking';get('courier-lane-panel').hidden=!(booking&&profile.role==='owner');get('courier-lane-message').textContent='';if(booking&&profile.role==='owner')loadCourierLanes();get('booking-filters').hidden=!booking;get('booking-summary').hidden=true;get('booking-pages').hidden=true;
  get('ops-search').placeholder=booking?'Search this page':'Search records';
- get('ops-subtitle').textContent=name==='Party Master'?'Branch-wise consignor and consignee records.':name==='Vehicle Master'?'Registered vehicle records and load capacity.':name==='Credit Rate Master'?'Party-specific destination, rate basis and minimum freight. Blank location is the default rate.':name==='Bilty booking'?'Create and sync consignments; final numbers are assigned centrally.':'Booking edit requests and owner decisions.';
+ get('ops-subtitle').textContent=name==='Party Master'?'Branch-wise consignor and consignee records.':name==='Vehicle Master'?'Registered vehicle records and load capacity.':name==='Credit Rate Master'?'Party-specific destination, rate basis and minimum freight. Blank location is the default rate.':name==='Bilty booking'?'Create consignments directly in the database. Online connection required.':'Booking edit requests and owner decisions.';
  get('ops-add').textContent=name==='Party Master'?'+ Add party':name==='Vehicle Master'?'+ Add vehicle':name==='Credit Rate Master'?'+ Add rate':'+ New bilty';
  get('ops-add').hidden=name==='Approvals'||(name==='Credit Rate Master'&&profile.role!=='owner')||(['Party Master','Vehicle Master','Credit Rate Master'].includes(name)&&profile.role==='staff');get('ops-add').disabled=!context||contextOwner!==profile.id;
- get('ops-queue').hidden=name!=='Bilty booking';notice();renderRows();loadRows(true);if(name==='Bilty booking'){refreshQueue();sync(false);}
+ get('ops-queue').hidden=name!=='Bilty booking';notice();renderRows();loadRows(true);if(name==='Bilty booking'){renderPending();refreshQueue();sync(false);}
 }
 async function loadRows(resetNotice=true){
  if(!currentView())return;const ticket=version,id=profile.id,generation=++loadGeneration,name=page;
@@ -118,8 +119,8 @@ async function loadRows(resetNotice=true){
  }catch(e){
    if(!currentView(ticket)||generation!==loadGeneration)return;
    if(e.status===401){loginView();return;}
-   notice(!e.status?'Connection unavailable. Previously loaded masters can be used to queue bookings; reconnect to manage records.':e.message,true);
-   get('ops-add').disabled=!(name==='Bilty booking'&&context&&contextOwner===id);
+   notice(!e.status?'Connection unavailable. Reconnect to load the database before making changes.':e.message,true);
+   get('ops-add').disabled=true;
  }
 }
 function snapshot(v){try{return JSON.parse(v||'{}').name||'—';}catch{return '—';}}
@@ -224,7 +225,8 @@ function pricePreview(){
  return match;
 }
 function openEditor(row=null){
- if(!context||contextOwner!==profile.id){notice('Load the booking masters while online first.',true);return;}
+ if(!navigator.onLine||!context||contextOwner!==profile.id){notice('Connect to the database and load the booking masters first.',true);return;}
+ if(!row&&page==='Bilty booking'&&pendingBooking()){renderPending();notice('A previous booking is not confirmed. Use Retry unconfirmed booking first.',true);return;}
  const booking=page==='Bilty booking',party=page==='Party Master',rateMaster=page==='Credit Rate Master';editState={row,booking,party,rateMaster,ticket:version,page,owner:profile.id};
  get('ops-editor').hidden=true;get('ops-editor-title').textContent=booking?(row?'Request bilty edit · '+row.bilty_no:'New bilty'):(row?'Edit ':'New ')+(party?'party':rateMaster?'credit rate':'vehicle');
  get('ops-fields').replaceChildren();get('ops-error').textContent='';get('ops-total').hidden=!booking;get('ops-save').textContent=booking?(row?'Send for owner approval':'Save booking'):'Save';
@@ -267,9 +269,10 @@ function openPricing(row){
  editState.match=match;editState.configured=chosen.configured;get('ops-form').oninput=preview;get('ops-form').onchange=preview;preview();get('ops-editor').hidden=false;get('ops-editor').scrollIntoView({block:'nearest'});
 }
 get('ops-form').onsubmit=async e=>{
- e.preventDefault();if(!editState)return;const state=editState,form=e.target,btn=get('ops-save');btn.disabled=true;get('ops-error').textContent='';
+ e.preventDefault();if(!editState||get('ops-save').disabled)return;const state=editState,form=e.target,btn=get('ops-save');btn.disabled=true;get('ops-error').textContent='';
  const d=Object.fromEntries(new FormData(form));d.branchId=Number(state.row?.branch_id??d.branchId);
  try{
+  if(!navigator.onLine)throw Error('Offline. No database save was attempted. Reconnect and retry.');
   if(state.pricing){
    if(state.configured&&!state.match)throw Error('Configure the party/destination credit rate first.');
    const payload={expectedRevision:state.row.revision,rateMode:form.elements.rateMode.value,rate:Number(form.elements.rate.value).toFixed(2),otherCharges:Number(form.elements.otherCharges.value).toFixed(2)};
@@ -286,16 +289,22 @@ get('ops-form').onsubmit=async e=>{
    if(d.rateMode==='WEIGHT'&&Number(d.weightKg)<=0)throw Error('Weight must be greater than zero for weight-rate bookings.');
    if(state.row){d.expectedRevision=state.row.revision;await apiCall('bookings/'+state.row.id+'/edits',d);if(currentView(state.ticket))notice('Edit request submitted for Owner Approval.');}
    else{
-    d.clientId=window.timexUuid();d.capturedAt=new Date().toISOString();
-    await queueNew({clientId:d.clientId,employeeId:state.owner,payload:d,error:''});
-    if(currentView(state.ticket)){notice('Saved to device · TMP-'+d.clientId+'. '+(navigator.onLine?'Syncing now…':'Final bilty number will be assigned when online.'));await refreshQueue();}
-    sync(false);
+    const result=await writer().save(state.owner,d);
+    if(currentView(state.ticket)){await loadRows(false);notice('Database confirmed · Bilty '+result.booking.bilty_no+(result.replayed?' (already recorded)':'')+'.');}
    }
   }else{d.active=d.active==='1';if(state.rateMaster){d.partyId=Number(state.row?.party_id??d.partyId);d.rate=Number(d.rate).toFixed(2);d.minimum=Number(d.minimum).toFixed(2);if(state.row)d.expectedRevision=state.row.revision;}else if(!state.party)d.capacityKg=Number(d.capacityKg).toFixed(3);await apiCall((state.rateMaster?'credit-rates':state.party?'parties':'vehicles')+(state.row?'/'+state.row.id:''),d);if(currentView(state.ticket)){await loadRows(false);notice('Record saved.');}}
   if(currentView(state.ticket)){get('ops-editor').hidden=true;get('ops-fields').replaceChildren();editState=null;}
  }catch(err){if(currentView(state.ticket)){if(err.status===401)loginView();else get('ops-error').textContent=err.message;}}
- finally{btn.disabled=false;}
+ finally{btn.disabled=false;if(profile&&currentView())renderPending();}
 };
+get('ops-retry-pending').onclick=async()=>{
+ if(!currentView()||!pendingBooking()||!navigator.onLine)return notice('Reconnect to retry the unconfirmed booking.',true);
+ const id=profile.id,ticket=version,btn=get('ops-retry-pending');btn.disabled=true;
+ try{const result=await writer().retry(id);if(currentView(ticket)&&profile.id===id){get('ops-editor').hidden=true;get('ops-fields').replaceChildren();editState=null;await loadRows(false);notice('Database confirmed · Bilty '+result.booking.bilty_no+'.');}}
+ catch(e){if(currentView(ticket)&&profile.id===id)notice(e.message,true);}
+ finally{btn.disabled=false;if(currentView())renderPending();}
+};
+window.addEventListener('beforeunload',e=>{if(pendingBooking()){e.preventDefault();e.returnValue='';}});
 function applyBookingFilter(clear=false){
  if(page!=='Bilty booking'||!currentView())return;
  if(clear)get('booking-filters').reset();
@@ -307,5 +316,5 @@ get('booking-clear').onclick=()=>applyBookingFilter(true);
 function turnBookingPage(delta){if(page!=='Bilty booking'||!currentView()||!bookingMeta)return;const next=bookingMeta.page+delta;if(next<1||next>bookingMeta.pages)return;bookingPage=next;bookingMeta=null;rows=[];get('ops-search').value='';renderRows();loadRows();}
 get('booking-prev').onclick=()=>turnBookingPage(-1);get('booking-next').onclick=()=>turnBookingPage(1);
 get('ops-add').onclick=()=>openEditor();get('ops-cancel').onclick=()=>{get('ops-editor').hidden=true;get('ops-fields').replaceChildren();editState=null;};get('ops-search').oninput=renderRows;get('ops-refresh').onclick=()=>loadRows();get('ops-sync').onclick=()=>sync(true);
-window.TimexOperations={open,warm,clear};
+window.TimexOperations={open,warm,clear,reset:()=>bookingWriter?.reset()};
 })();

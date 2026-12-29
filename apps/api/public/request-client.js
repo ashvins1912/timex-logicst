@@ -18,7 +18,7 @@ export function createRequestClient({fetcher = globalThis.fetch.bind(globalThis)
     const customer = path === "customer-track";
     const protectedWrite = !read && safeMutation(path);
     const key = read ? generation + ":" + path : path + "\n" + serialized;
-    const map = read ? reads : writes, session = scope;
+    const map = read ? reads : writes, session = scope, startedGeneration = generation;
     if ((read || protectedWrite) && map.has(key)) return map.get(key);
     // Retain the same request ID after ambiguous failures until a definitive response.
     // Payloads stay in memory, never localStorage/sessionStorage.
@@ -36,16 +36,23 @@ export function createRequestClient({fetcher = globalThis.fetch.bind(globalThis)
           });
         } catch (error) {
           if (protectedWrite && session === scope) uncertain.set(key,requestId);
-          throw Object.assign(Error("Connection interrupted. Retry this same action to check whether it was saved."),{cause:error});
+          throw Object.assign(Error(read ? "Connection interrupted. Refresh to load current database records." : "Connection interrupted. Database save not confirmed. Retry this same action."),{cause:error,unconfirmed:!read});
         }
         const payload = await r.json().catch(() => null);
+        if(session!==scope)throw Object.assign(Error("Session changed. Refresh the workspace."),{unconfirmed:!read});
+        // A GET started before an acknowledged mutation must not replace the post-write view.
+        if(read && startedGeneration!==generation && r.ok)return request(path);
         if (r.status === 401 && session === scope && !["login","verify","customer-track"].includes(path)) onUnauthorized();
         if (!r.ok || !payload) {
           if (protectedWrite && session === scope) {
-            if (r.status >= 500 || (r.ok && !payload)) uncertain.set(key,requestId);
-            else uncertain.delete(key);
+            if (r.status >= 500 || r.status===408 || (r.ok && !payload)) uncertain.set(key,requestId);
+            else if(!uncertain.has(key)) uncertain.delete(key);
           }
-          throw Object.assign(Error(payload?.error || "Service unavailable. Please retry."),{status:r.status});
+          throw Object.assign(Error(payload?.error || "Service unavailable. Please retry."),{status:r.status,unconfirmed:!read&&(r.status>=500||r.status===408||r.ok||uncertain.has(key))});
+        }
+        if(protectedWrite && r.headers?.get("X-TimeX-DB-Commit")!==requestId){
+          uncertain.set(key,requestId);
+          throw Object.assign(Error("Database save not confirmed. Retry the same action; do not create a duplicate."),{unconfirmed:true});
         }
         if (!read && !customer && session === scope) {
           uncertain.delete(key); invalidate(); onMutation(path);
@@ -58,4 +65,42 @@ export function createRequestClient({fetcher = globalThis.fetch.bind(globalThis)
     finally { if (map.get(key) === run) map.delete(key); }
   }
   return {request,invalidate,reset};
+}
+
+// New bookings are submitted directly to the authenticated API. This attempt lives
+// only in memory; the same domain ID and capture time survive ambiguous retries.
+export function createBookingWriter({request, idFactory=uuid, clock=()=>new Date().toISOString()}) {
+  let attempt=null, inFlight=null;
+  const pending=owner=>Boolean(attempt&&attempt.owner===owner);
+  const run=()=>{
+    if(inFlight)return inFlight;
+    const current=attempt;
+    const flight=Promise.resolve().then(async()=>{
+      try{
+        const result=await request("bookings",current.payload);
+        if(!result?.booking?.id||!result.booking.bilty_no)throw Object.assign(Error("Database booking confirmation was incomplete. Retry the pending booking."),{unconfirmed:true});
+        if(attempt===current)attempt=null;
+        return result;
+      }catch(error){
+        if(attempt===current){
+          if(error.unconfirmed||!error.status||error.status>=500||current.uncertain)current.uncertain=true;
+          else attempt=null;
+        }
+        throw error;
+      }finally{if(inFlight===flight)inFlight=null;}
+    });
+    inFlight=flight;
+    return flight;
+  };
+  return {
+    pending,
+    save(owner,data){
+      const signature=JSON.stringify(data);
+      if(attempt && (attempt.owner!==owner||attempt.signature!==signature))return Promise.reject(Error("A prior booking is not confirmed. Retry that booking before creating another."));
+      if(!attempt)attempt={owner,signature,payload:{...data,clientId:idFactory(),capturedAt:clock()},uncertain:false};
+      return run();
+    },
+    retry(owner){if(!pending(owner))return Promise.reject(Error("No unconfirmed booking for this employee."));return run();},
+    reset(){attempt=null;inFlight=null;}
+  };
 }
