@@ -351,6 +351,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(path.startsWith('/api/workbook')){
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        if(req.method==='POST')rate('workbook-write:'+employee.id,30,60);
         const payload=req.method==='POST'?await body(req,20*1024*1024):null;
         const result=mutate(employee,payload,store=>workbookRoutes(store,employee,req.method,path,url,payload));
         if(result!==undefined)return json(res,200,result);
@@ -363,6 +364,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
       if(path.startsWith('/api/integrations/wheelseye')){
         const {employee}=auth(req);
         if(employee.must_change_password)throw fail(403,'Change your temporary password first.');
+        if(req.method==='POST')rate('wheelseye-write:'+employee.id,30,60);
         const payload=req.method==='POST'?await body(req,2*1024*1024):null;
         const execute=store=>wheelseyeRoutes(store,employee,req.method,path,url,payload,wheelseyeFetch,{secretKey:otpSecret,publicOrigin});
         const result=await (req.method==='POST'&&!['/api/integrations/wheelseye/sync','/api/integrations/wheelseye/credentials'].includes(path)?mutate(employee,payload,execute):execute(db));

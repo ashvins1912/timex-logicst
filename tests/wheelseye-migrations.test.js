@@ -542,4 +542,67 @@ test("WheelsEye UI credentials are encrypted at rest, masked in status, usable f
   assert.equal(cleared.config.tokenSource, "none");
 });
 
+test("WheelsEye config blocks private/metadata SSRF URLs and sync enforces redirect: error", async (t) => {
+  const db = openDb(":memory:");
+  const branchId = db.prepare("INSERT INTO branches(code,name) VALUES('SDL','Shahdol') RETURNING id").get().id;
+  const pwd = "StrongTestPassword!123";
+  db.prepare("INSERT INTO employees(id,name,password_hash,otp_destination,role,branch_id,active) VALUES('OWN-SSRF','Owner',?,'ownssrf@example.invalid','owner',?,1)").run(hashPassword(pwd), branchId);
+  const otpSecret = "test-otp-secret-32-chars-minimum-length";
+  const otpMap = new Map();
+  let seenFetchOpts = null;
+
+  const srv = makeServer({
+    db,
+    secure: false,
+    otpSecret,
+    publicOrigin: "https://timex-logicst.vercel.app",
+    wheelseyeFetch: async (_url, opts) => {
+      seenFetchOpts = opts;
+      return { ok: true, status: 200, json: async () => ({ data: { list: [] } }) };
+    },
+    deliverOtp: async (_, code) => { otpMap.set("OWN-SSRF", code); return { accepted: true }; },
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => srv.close(r)));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const cookie = await signIn(base, otpMap, "OWN-SSRF", pwd);
+
+  const ssrfTargets = [
+    "https://169.254.169.254/latest/meta-data",
+    "https://10.0.0.1/api",
+    "https://172.16.0.5/api",
+    "https://192.168.1.10/api",
+    "https://[::ffff:127.0.0.1]/api",
+    "https://[fe80::1]/api",
+    "https://metadata.google.internal/computeMetadata/v1",
+  ];
+  for (const apiBaseUrl of ssrfTargets) {
+    const res = await fetch(base + "/api/integrations/wheelseye/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ apiBaseUrl }),
+    });
+    assert.equal(res.status, 400, `Expected 400 for SSRF URL: ${apiBaseUrl}`);
+  }
+
+  // Save valid HTTPS URL + token and verify redirect: "error" is passed to fetchFn
+  await fetch(base + "/api/integrations/wheelseye/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ enabled: true, apiBaseUrl: "https://api.wheelseye.com" }),
+  });
+  await fetch(base + "/api/integrations/wheelseye/credentials", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ apiToken: "valid-token-123456" }),
+  });
+  const syncRes = await fetch(base + "/api/integrations/wheelseye/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: "{}",
+  });
+  assert.equal(syncRes.status, 200);
+  assert.equal(seenFetchOpts?.redirect, "error");
+});
+
 

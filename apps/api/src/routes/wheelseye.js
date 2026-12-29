@@ -92,6 +92,50 @@ function normalizeVehicleNo(raw) {
     .slice(0, 40);
 }
 
+function isPrivateOrLocalHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal") ||
+    h === "metadata.google.internal" ||
+    h === "::" ||
+    h === "::1"
+  ) {
+    return true;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const [, a, b] = v4.map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (h.includes(":")) {
+    const clean = h.split("%")[0];
+    if (clean.startsWith("fe80:") || clean.startsWith("fc") || clean.startsWith("fd")) {
+      return true;
+    }
+    if (clean.startsWith("::ffff:")) {
+      const rest = clean.slice(7);
+      const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(rest);
+      if (hexPair) {
+        const hi = parseInt(hexPair[1], 16);
+        const lo = parseInt(hexPair[2], 16);
+        const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+        return isPrivateOrLocalHost(ipv4);
+      }
+      return isPrivateOrLocalHost(rest);
+    }
+  }
+  return false;
+}
+
 function safeHttpsBase(raw) {
   const s = String(raw ?? "").trim().replace(/\/+$/, "");
   let u;
@@ -100,11 +144,11 @@ function safeHttpsBase(raw) {
   } catch {
     throw fail(400, "Invalid WheelsEye API base URL.");
   }
-  if (u.protocol !== "https:" || u.username || u.password) {
+  if (u.protocol !== "https:" || u.username || u.password || u.hash) {
     throw fail(400, "WheelsEye API base URL must use HTTPS without credentials.");
   }
-  if (["localhost", "127.0.0.1", "::1"].includes(u.hostname)) {
-    throw fail(400, "WheelsEye API base URL cannot point to loopback.");
+  if (isPrivateOrLocalHost(u.hostname)) {
+    throw fail(400, "WheelsEye API base URL cannot point to loopback or private network hosts.");
   }
   return u.origin + (u.pathname === "/" ? "" : u.pathname);
 }
@@ -612,6 +656,7 @@ export function wheelseyeRoutes(
       response = await fetchFn(targetUrl.href, {
         method: "GET",
         headers,
+        redirect: "error",
         signal: AbortSignal.timeout(12000),
       });
     } catch (err) {

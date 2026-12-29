@@ -7,7 +7,7 @@ export function openDb(path = process.env.TIMEX_DB || 'data/timex.sqlite') {
   if (path !== ':memory:') {mkdirSync(dirname(path), {recursive:true, mode:0o700});const fd=openSync(path,'a',0o600);closeSync(fd);chmodSync(path,0o600);}
   const db = new DatabaseSync(path);
   db.function('location_key',{deterministic:true},locationKey);
-  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS branches(id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS employees(id TEXT PRIMARY KEY, name TEXT NOT NULL, password_hash TEXT NOT NULL, otp_destination TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','employee')), branch_id INTEGER REFERENCES branches(id), active INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id), expires INTEGER NOT NULL);

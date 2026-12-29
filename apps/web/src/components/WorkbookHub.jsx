@@ -727,7 +727,8 @@ function ReconciliationTab({revision}) {
 
 export default function WorkbookHub({ employee, revision, go }) {
   const isOwner = employee?.role === "owner";
-  const canSeed = isOwner;
+  const canSeed = ["owner", "admin"].includes(employee?.role);
+  const canSyncParties = isOwner;
   const [tab, setTab] = useState("overview");
   const [status, setStatus] = useState(null);
   const [overview, setOverview] = useState(null);
@@ -780,7 +781,7 @@ export default function WorkbookHub({ employee, revision, go }) {
             <span className="record-status is-active wb-lock-badge">
               Preset Locked · {fmtNum(isOwner?status.counts?.archivedRows:status.counts?.bookings)} rows
             </span>
-            {canSeed && (
+            {canSyncParties && (
               <button
                 type="button"
                 className="secondary"
