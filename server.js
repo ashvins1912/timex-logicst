@@ -1,3 +1,4 @@
+import {readJsonBody as body} from './request-json.js';
 import {compressUpload} from './image-upload.js';
 import {allowedRestrictedRoute,restricted,shipmentPredicate} from './location-scope.js';
 import { pipeline } from 'node:stream/promises';
@@ -29,17 +30,6 @@ const token=()=>randomBytes(32).toString('hex');
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const json=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(data));};
 const dummyHash=hashPassword(token());
-async function body(req,limit=8192){
-  if(!req.headers['content-type']?.startsWith('application/json'))throw fail(415,'Expected JSON.');
-  if(req.readableEnded&&req.body!==undefined){
-    const data=req.body;
-    if(!data||typeof data!=='object'||Array.isArray(data)||Buffer.isBuffer(data))throw fail(400,'Invalid request.');
-    if(Buffer.byteLength(JSON.stringify(data))>limit)throw fail(413,'Request too large.');
-    return data;
-  }
-  const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>limit)throw fail(413,'Request too large.');chunks.push(chunk);}const raw=Buffer.concat(chunks).toString('utf8');
-  try{const data=JSON.parse(raw);if(!data||typeof data!=='object'||Array.isArray(data))throw Error();return data;}catch{throw fail(400,'Invalid request.');}
-}
 const cookie=(value,secure,maxAge)=>`timex_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure?'; Secure':''}`;
 export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='production',deliverOtp,deliverSalaryWhatsApp,backupSettings={},publicOrigin=process.env.TIMEX_PUBLIC_ORIGIN,trustLoopbackProxy=process.env.TIMEX_TRUST_LOOPBACK_PROXY==='1',otpSecret=process.env.TIMEX_OTP_SECRET||token()}={}){
   const postgres=db.dialect==="postgres";
@@ -64,7 +54,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
   function clientIp(req){
     // Only an explicitly enabled loopback reverse proxy can supply the address.
     // Its configuration must overwrite X-Real-IP, never forward client input.
-    const peer=req.socket.remoteAddress;
+    const peer=req.socket?.remoteAddress || 'unknown';
     const real=req.headers['x-real-ip'];
     if(postgres&&process.env.VERCEL==='1'&&typeof real==='string'&&isIP(real))return real;
     return trustLoopbackProxy&&['127.0.0.1','::1','::ffff:127.0.0.1'].includes(peer)&&typeof real==='string'&&isIP(real)?real:peer;
@@ -90,6 +80,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
   const server=createServer(async(req,res)=>{
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
+    let authStage;
     try {
       const url=new URL(req.url,'http://localhost');const path=url.pathname;
       if(req.method==='POST'&&(['cross-site','same-site'].includes(req.headers['sec-fetch-site'])||(publicOrigin&&req.headers.origin&&req.headers.origin!==publicOrigin)))throw fail(403,'Cross-site requests blocked.');
@@ -113,26 +104,35 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         return json(res,200,customerAccess(db,employee,Number(customerAccessMatch[1]),req.method,payload));
       }
       if(req.method==='POST'&&path==='/api/login'){
+        authStage='login:body';
         const data=await body(req);const id=String(data.employeeId||'').trim().toUpperCase();const password=data.password,channel=data.otpChannel??'auto';
         if(!['auto','sms','email'].includes(channel))throw fail(400,'Select SMS or Email.');
         if(!id||id.length>80||typeof password!=='string'||password.length>512)throw fail(400,'Enter employee ID and password.');
+        authStage='login:rate';
         rate('login-ip:'+clientIp(req),30,900);rate('login-id:'+id,8,900);
+        authStage='login:credentials';
         const user=db.prepare('SELECT e.*,b.active branch_active FROM employees e LEFT JOIN branches b ON b.id=e.branch_id WHERE e.id=?').get(id);
         if(!verifyPassword(password,user?.password_hash||dummyHash)||!accessible(user)){securityAudit(db,user?.id||null,'login_password','employee','failure');throw fail(401,'Invalid employee ID or password.');}
+        authStage='login:contact';
         const target=selectOtpContact(user,channel);if(!target)throw fail(400,'Selected OTP method is not registered. Choose your registered default or contact administrator.');
+        authStage='login:challenge';
         const challenge=token(),code=String(randomInt(100000,1000000));
         db.prepare('DELETE FROM challenges WHERE employee_id=? OR expires<?').run(id,Date.now());
         db.prepare('INSERT INTO challenges(id,employee_id,code_hash,expires) VALUES(?,?,?,?)').run(challenge,id,otpHash(challenge,code),Date.now()+300000);
+        authStage='login:delivery';
         try{await delivery(target.destination,code,target.channel);}catch{db.prepare('DELETE FROM challenges WHERE id=?').run(challenge);securityAudit(db,user.id,'otp_delivery','employee','failure');throw fail(503,'OTP delivery is unavailable. Contact your administrator.');}
         return json(res,200,{challenge,expiresIn:300});
       }
       if(req.method==='POST'&&path==='/api/verify'){
-        const {challenge,code}=await body(req);rate('otp-ip:'+clientIp(req),40,900);
+        authStage='verify:body';
+        const {challenge,code}=await body(req);authStage='verify:rate';rate('otp-ip:'+clientIp(req),40,900);
         if(typeof challenge!=='string'||! /^[a-f0-9]{64}$/.test(challenge)||typeof code!=='string'||! /^\d{6}$/.test(code))throw fail(400,'Enter a valid six-digit code.');
+        authStage='verify:challenge';
         const row=db.prepare('SELECT c.*,e.active,e.role,e.branch_id,b.active branch_active FROM challenges c JOIN employees e ON e.id=c.employee_id LEFT JOIN branches b ON b.id=e.branch_id WHERE c.id=?').get(challenge);
         if(!row||row.expires<=Date.now()||row.attempts>=5||!accessible(row)){securityAudit(db,row?.employee_id||null,'otp_verify','employee','failure');throw fail(401,'Code expired. Sign in again.');}
         if(!db.prepare('UPDATE challenges SET attempts=attempts+1 WHERE id=? AND attempts<5 AND expires>?').run(challenge,Date.now()).changes)throw fail(401,'Code expired.');
         if(!timingSafeEqual(Buffer.from(row.code_hash,'hex'),Buffer.from(otpHash(challenge,code),'hex'))){securityAudit(db,row.employee_id,'otp_verify','employee','failure');throw fail(401,'Incorrect verification code.');}
+        authStage='verify:session';
         const session=token();db.exec('BEGIN');try{if(!db.prepare('DELETE FROM challenges WHERE id=? AND expires>?').run(challenge,Date.now()).changes)throw fail(401,'Code expired.');db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(sha(session),row.employee_id,Date.now()+8*3600000);securityAudit(db,row.employee_id,'login_success','employee');db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
         return json(res,200,{ok:true},{'Set-Cookie':cookie(session,secure,28800)});
       }
@@ -270,7 +270,7 @@ export function makeServer({db=openDb(),secure=process.env.NODE_ENV==='productio
         return json(res,200,{employee,branches,totals,trend,recent,date,locationScoped:restricted(employee)});
       }
       json(res,404,{error:'Not found'});
-    }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Something went wrong.'});else res.end();if(!e.status)console.error('Request failed:',e.name);}
+    }catch(e){if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Something went wrong.'});else res.end();if(!e.status)console.error('Request failed:',e.name,authStage||'request');}
   });
   if(postgres)return server;
   server.on('listening',()=>backups.start());server.on('close',()=>{backups.stop().finally(()=>db.close());});return server;
@@ -294,3 +294,4 @@ if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
   const shutdown=()=>{if(stopping)return;stopping=true;server.close();};
   process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 }
+
