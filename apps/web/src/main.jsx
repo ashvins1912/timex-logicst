@@ -4,6 +4,7 @@ import { modules, available } from "./nav.js";
 import { prefs, api, signal, invalidate, resetRequests, loginView } from "./api/client.js";
 import { Login, Password, Tracking } from "./components/Access.jsx";
 import Dashboard from "./components/Dashboard.jsx";
+import { I18nProvider, LanguageSwitcher, useTranslation } from "./i18n/index.jsx";
 const Masters = lazy(() => import("./components/Masters.jsx"));
 const Panels = lazy(() => import("./components/Panels.jsx"));
 const WorkbookHub = lazy(() => import("./components/WorkbookHub.jsx"));
@@ -20,6 +21,7 @@ function preference() {
   }
 }
 function Workspace({ employee, toggle, revision, warning }) {
+  const { t } = useTranslation();
   const items = modules.filter(([name]) => available(name, employee));
   const [page, setPage] = useState(items[0][0]),
     [branch, setBranch] = useState(""),
@@ -59,7 +61,7 @@ function Workspace({ employee, toggle, revision, warning }) {
         onClick={() => go(name)}
       >
         <span className="nav-icon">{icon}</span>
-        <span>{name}</span>
+        <span>{t("nav." + name)}</span>
       </button>
     ));
   async function logout() {
@@ -79,33 +81,34 @@ function Workspace({ employee, toggle, revision, warning }) {
             TimeX <small>LOGISTICS</small>
           </span>
         </div>
-        <p className="nav-label">WORKSPACE</p>
+        <p className="nav-label">{t("common.workspace")}</p>
         <nav id="nav" aria-label="Main navigation">
           {nav(items)}
         </nav>
       </aside>
       <main>
         <header className="topbar">
-          <strong>{page}</strong>
+          <strong>{t("nav." + page)}</strong>
           {network>0 && <span className="sync-loader" role="status"><span aria-hidden="true" className="sync-spinner"/> Synchronizing…</span>}
           <div className="top-actions">
+            <LanguageSwitcher />
             <button
               className="theme"
-              aria-label="Check for changes"
+              aria-label={t("common.checkChanges")}
               onClick={signal}
             >
               ↻
             </button>
             <button
               className="theme"
-              aria-label="Switch theme"
+              aria-label={t("common.switchTheme")}
               onClick={toggle}
             >
               ◐
             </button>
             <span className="avatar">{employee.name.slice(0, 1)}</span>
             <button className="secondary" id="logout" onClick={logout}>
-              Sign out
+              {t("common.signOut")}
             </button>
           </div>
         </header>
@@ -122,15 +125,15 @@ function Workspace({ employee, toggle, revision, warning }) {
           )}
           {update && (
             <p className="notice" role="status">
-              Records changed. Finish your edits or{" "}
-              <button onClick={() => go(page)}>reload this view</button>
+              {t("common.recordsChanged")}{" "}
+              <button onClick={() => go(page)}>{t("common.reloadView")}</button>
             </p>
           )}
           {page === "Dashboard" && (
             <Dashboard {...{ items, go, revision, branch, setBranch }} />
           )}
           {page === "My password" && <Password />}
-          <Suspense fallback={<p>Loading workspace…</p>}>
+          <Suspense fallback={<p>{t("common.loadingWorkspace")}</p>}>
             {["Branches", "Employee Master"].includes(page) && (
               <Masters key={page} {...{ employee, page, revision }} />
             )}
@@ -301,5 +304,7 @@ function App() {
   );
 }
 createRoot(document.getElementById("root")).render(
-  location.pathname.startsWith("/track") ? <Tracking /> : <App />,
+  <I18nProvider>
+    {location.pathname.startsWith("/track") ? <Tracking /> : <App />}
+  </I18nProvider>,
 );

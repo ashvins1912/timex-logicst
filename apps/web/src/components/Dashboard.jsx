@@ -1,7 +1,9 @@
 import React, { useState } from "react";
 import { api, useData } from "../api/client.js";
+import { useTranslation } from "../i18n/index.jsx";
 const fmt = (n) => new Intl.NumberFormat("en-IN").format(Number(n) || 0);
 export default function Dashboard({ revision, branch, setBranch, go, items }) {
+  const { t: tr } = useTranslation();
   const [syncState, setSyncState] = useState({ busy: false, msg: "", err: "" });
   const [localRev, setLocalRev] = useState(0);
   const { data, error } = useData(
@@ -11,10 +13,10 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
   if (error)
     return (
       <p role="alert">
-        {error} <button onClick={() => setBranch("")}>Reset branch</button>
+        {error} <button onClick={() => setBranch("")}>{tr("dash.resetBranch")}</button>
       </p>
     );
-  if (!data) return <p role="status">Loading dashboard…</p>;
+  if (!data) return <p role="status">{tr("dash.loading")}</p>;
   const {
     employee,
     branches,
@@ -44,7 +46,7 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
   const total = Number(t.total || 0);
   const stages = [
     [
-      "Booked",
+      tr("dash.booked"),
       Math.max(
         0,
         total -
@@ -54,24 +56,24 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
           Number(t.closed || 0),
       ),
     ],
-    ["In transit", Number(t.transit || 0)],
-    ["Pending delivery", Number(t.pending || 0)],
-    ["Exception open", Number(t.exceptions || 0)],
-    ["Exception closed", Number(t.closed || 0)],
-    ["Delivered", Number(t.delivered || 0)],
+    [tr("dash.inTransit"), Number(t.transit || 0)],
+    [tr("dash.pendingDelivery"), Number(t.pending || 0)],
+    [tr("dash.exceptionOpen"), Number(t.exceptions || 0)],
+    [tr("dash.exceptionClosed"), Number(t.closed || 0)],
+    [tr("dash.delivered"), Number(t.delivered || 0)],
   ];
   const sourceNote = locationScoped
-    ? "Authorized locations and own bookings"
+    ? tr("dash.authorizedScope")
     : t.liveTotal > 0 && t.workbookTotal > 0
       ? `Live (${fmt(t.liveTotal)}) + Workbook (${fmt(t.workbookTotal)})`
       : t.workbookTotal > 0
-        ? "Seeded workbook data"
-        : "All time";
+        ? tr("dash.seededWorkbookData")
+        : tr("dash.allTime");
   const maxConsignor = Math.max(1, ...topConsignors.map((c) => Number(c.bookings || 0)));
   const maxPayment = Math.max(1, ...paymentSummary.map((p) => Number(p.count || 0)));
   const maxDest = Math.max(1, ...topDestinations.map((d) => Number(d.count || 0)));
   const canSyncParties =
-    !locationScoped && employee.role==="owner";
+    !locationScoped && employee.role === "owner";
 
   async function syncParties() {
     setSyncState({ busy: true, msg: "", err: "" });
@@ -92,50 +94,49 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
     <section id="dashboard">
       <div className="heading">
         <div>
-          <p className="eyebrow">OPERATIONS OVERVIEW</p>
-          <h1>Dashboard</h1>
+          <p className="eyebrow">{tr("dash.eyebrow")}</p>
+          <h1>{tr("dash.title")}</h1>
           <p>
-            Welcome, {employee.name} · {employee.role} · {date}
+            {tr("dash.welcome")}, {employee.name} · {employee.role} · {date}
           </p>
         </div>
         <div>
           <select
             id="branch"
-            aria-label="Branch"
+            aria-label={tr("nav.Branches")}
             value={
               branch || (employee.role === "owner" ? "" : employee.branch_id)
             }
             onChange={(e) => setBranch(e.target.value)}
           >
             {employee.role === "owner" && (
-              <option value="">All branches</option>
+              <option value="">{tr("dash.allBranches")}</option>
             )}
             {branches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name} · {b.code}
-                {!b.active && " (Inactive)"}
+                {!b.active && ` (${tr("common.inactive")})`}
               </option>
             ))}
           </select>
           <button className="secondary" onClick={() => go("Reports")}>
-            Reports
+            {tr("dash.reportsBtn")}
           </button>
         </div>
       </div>
       {employee.role === "owner" && !branches.some((b) => b.active) && (
-        <p className="notice">Create your first branch in Branches.</p>
+        <p className="notice">{tr("dash.createBranchNotice")}</p>
       )}
       {canSyncParties && partySummary?.missingFromBookings > 0 && (
         <div className="notice" role="status">
-          <strong>{fmt(partySummary.missingFromBookings)}</strong> consignor/consignee
-          parties from seeded bookings are missing from Party Master.{" "}
+          <strong>{fmt(partySummary.missingFromBookings)}</strong> {tr("dash.missingPartiesPrefix")}{" "}
           <button
             type="button"
             className="primary small-button"
             disabled={syncState.busy}
             onClick={syncParties}
           >
-            {syncState.busy ? "Syncing…" : "Sync Parties Now"}
+            {syncState.busy ? tr("dash.syncing") : tr("dash.syncPartiesNow")}
           </button>
         </div>
       )}
@@ -143,8 +144,8 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
       {syncState.err && <p className="error" role="alert">{syncState.err}</p>}
       <div className="metrics">
         {[
-          ["Total consignments", total],
-          ["Total packages (NAG)", Number(t.nag || 0)],
+          [tr("dash.totalConsignments"), total],
+          [tr("dash.totalNag"), Number(t.nag || 0)],
           stages[1],
           stages[2],
           stages[3],
@@ -159,9 +160,9 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
       </div>
       <div className="analytics">
         <section className="panel">
-          <h2>Booking activity</h2>
+          <h2>{tr("dash.bookingActivity")}</h2>
           <p className="muted">
-            {trendFallback ? `Latest 7 days ending ${activeEnd}` : "Last 7 days"}
+            {trendFallback ? `${tr("dash.last7Days")} (${activeEnd})` : tr("dash.last7Days")}
           </p>
           <div className="chart">
             {days.map(([day, n], idx) => (
@@ -183,7 +184,7 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
           </div>
         </section>
         <section className="panel">
-          <h2>Shipment status</h2>
+          <h2>{tr("dash.shipmentStatus")}</h2>
           <div className="status-list">
             {stages.map(([name, n]) => (
               <div key={name} className="status-row">
@@ -201,13 +202,13 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
         <div className="analytics">
           <section className="panel">
             <div className="panel-head">
-              <h2>Top consignors</h2>
+              <h2>{tr("dash.topConsignors")}</h2>
               <button
                 type="button"
                 className="secondary small-button"
                 onClick={() => go("Party Master")}
               >
-                Party Master
+                {tr("nav.Party Master")}
               </button>
             </div>
             {topConsignors.length ? (
@@ -217,7 +218,7 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
                     <div className="status-caption">
                       <span>{c.name}</span>
                       <strong>
-                        {fmt(c.bookings)} bilties · {fmt(c.nag)} NAG
+                        {fmt(c.bookings)} · {fmt(c.nag)} {tr("dash.colNag")}
                       </strong>
                     </div>
                     <progress
@@ -229,18 +230,18 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
                 ))}
               </div>
             ) : (
-              <p className="empty">No consignor data yet.</p>
+              <p className="empty">{tr("dash.noConsignors")}</p>
             )}
           </section>
           <section className="panel">
-            <h2>Payment modes &amp; destinations</h2>
+            <h2>{tr("dash.paymentsDestinations")}</h2>
             <div className="status-list">
               {paymentSummary.map((p) => (
                 <div key={p.label} className="status-row">
                   <div className="status-caption">
                     <span>{p.label}</span>
                     <strong>
-                      {fmt(p.count)} · {fmt(p.nag)} NAG
+                      {fmt(p.count)} · {fmt(p.nag)} {tr("dash.colNag")}
                     </strong>
                   </div>
                   <progress aria-label={p.label} max={maxPayment} value={p.count} />
@@ -249,7 +250,7 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
             </div>
             {topDestinations.length > 0 && (
               <>
-                <p className="muted">Top destinations</p>
+                <p className="muted">{tr("dash.topDestinations")}</p>
                 <div className="status-list">
                   {topDestinations.map((d) => (
                     <div key={d.label} className="status-row">
@@ -267,19 +268,19 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
         </div>
       )}
       <section className="panel recent">
-        <h2>Recent consignments</h2>
+        <h2>{tr("dash.recentConsignments")}</h2>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
                 {[
-                  "Bilty no.",
-                  "Consignor",
-                  "Destination",
-                  "NAG",
-                  "Payment",
-                  "Booking date",
-                  "Status",
+                  tr("dash.colBilty"),
+                  tr("dash.colConsignor"),
+                  tr("dash.colDestination"),
+                  tr("dash.colNag"),
+                  tr("dash.colPayment"),
+                  tr("dash.colDate"),
+                  tr("dash.colStatus"),
                 ].map((s) => (
                   <th key={s}>{s}</th>
                 ))}
@@ -304,19 +305,19 @@ export default function Dashboard({ revision, branch, setBranch, go, items }) {
             </tbody>
           </table>
         </div>
-        {!recent.length && <p className="empty">No consignments yet.</p>}
+        {!recent.length && <p className="empty">{tr("dash.noConsignments")}</p>}
       </section>
       <section className="panel modules">
-        <h2>Business modules</h2>
+        <h2>{tr("dash.businessModules")}</h2>
         <div className="module-grid">
           {items
             .filter(([n]) => !["Dashboard", "My password"].includes(n))
-            .map(([n, i, d]) => (
+            .map(([n, i]) => (
               <button key={n} onClick={() => go(n)}>
                 <strong>
-                  {i} {n}
+                  {i} {tr("nav." + n)}
                 </strong>
-                <small>{d}</small>
+                <small>{tr("navDesc." + n)}</small>
               </button>
             ))}
         </div>

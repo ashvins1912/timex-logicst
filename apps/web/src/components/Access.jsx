@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { api } from "../api/client.js";
+import { LanguageSwitcher, useTranslation } from "../i18n/index.jsx";
 function useSubmit(task) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -23,6 +24,7 @@ function useSubmit(task) {
   return { submit, busy, error, setError };
 }
 export function Login({ toggle, enter }) {
+  const { t } = useTranslation();
   const [challenge, setChallenge] = useState("");
   const [otpRequired, setOtpRequired] = useState(true);
   const [githubEnabled,setGithubEnabled] = useState(false);
@@ -73,15 +75,14 @@ export function Login({ toggle, enter }) {
           </span>
         </div>
         <div className="brand-content">
-          <p>TRANSPORT MANAGEMENT</p>
+          <p>{t("login.transportMgmt")}</p>
           <h1>
-            Every shipment.
+            {t("login.headline1")}
             <br />
-            One system.
+            {t("login.headline2")}
           </h1>
           <p className="brand-sub">
-            Booking, branch operations and business management in one connected
-            workspace.
+            {t("login.brandSub")}
           </p>
           <div className="road">
             <span></span>
@@ -89,65 +90,66 @@ export function Login({ toggle, enter }) {
             <span></span>
           </div>
         </div>
-        <small>TimeX Logistics · Employee portal</small>
+        <small>{t("login.portal")}</small>
       </section>
       <section className="login-panel">
-        <button
-          id="login-theme"
-          onClick={toggle}
-          className="theme"
-          aria-label="Toggle light or dark mode"
-        >
-          ◐
-        </button>
+        <div className="login-controls">
+          <LanguageSwitcher />
+          <button
+            id="login-theme"
+            onClick={toggle}
+            className="theme"
+            aria-label={t("login.toggleTheme")}
+          >
+            ◐
+          </button>
+        </div>
         <div className="login-card">
-          <p className="eyebrow">EMPLOYEE ACCESS</p>
+          <p className="eyebrow">{t("login.eyebrow")}</p>
           <h2 id="login-title">
-            {challenge ? "Verify your identity" : "Welcome back"}
+            {challenge ? t("login.verifyIdentity") : t("login.welcomeBack")}
           </h2>
           <p id="login-sub" className="muted">
-            {challenge
-              ? "Enter the six-digit code sent to your registered contact. It expires in 5 minutes."
-              : "Sign in with your employee credentials."}
+            {challenge ? t("login.otpSub") : t("login.signInSub")}
           </p>
           <form id="login-form" onSubmit={submit} hidden={!!challenge}>
             <label>
-              Employee ID
+              {t("login.employeeId")}
               <input
                 name="employeeId"
                 autoComplete="username"
-                placeholder="Enter employee ID"
+                placeholder={t("login.employeeIdPlaceholder")}
                 required
                 maxLength="80"
               />
             </label>
             <label>
-              Password
+              {t("login.password")}
               <input
                 name="password"
                 type="password"
                 autoComplete="current-password"
-                placeholder="Enter password"
+                placeholder={t("login.passwordPlaceholder")}
                 required
                 maxLength="512"
               />
             </label>
             {otpRequired && <label>
-              OTP method
+              {t("login.otpMethod")}
               <select name="otpChannel">
-                <option value="auto">Registered default</option>
-                <option value="sms">SMS</option>
-                <option value="email">Email</option>
+                <option value="auto">{t("login.registeredDefault")}</option>
+                <option value="sms">{t("login.sms")}</option>
+                <option value="email">{t("login.email")}</option>
               </select>
             </label>}
             <button className="primary" type="submit" disabled={busy}>
-              {otpRequired ? "Continue to verification" : "Sign in"} <span>→</span>
+              {otpRequired ? t("login.continueVerify") : t("login.signIn")} <span>→</span>
             </button>
           </form>
-          {githubEnabled&&!challenge&&<p><a className="secondary" href="/api/auth/github/start">Sign in with GitHub</a></p>}
+          {githubEnabled&&!challenge&&<p><a className="secondary" href="/api/auth/github/start">{t("login.signInGithub")}</a></p>}
           <form id="otp-form" hidden={!challenge} onSubmit={submit}>
             <label>
-              Verification code
+              {t("login.verificationCode")}
               <input
                 name="code"
                 inputMode="numeric"
@@ -159,7 +161,7 @@ export function Login({ toggle, enter }) {
               />
             </label>
             <button className="primary" type="submit" disabled={busy}>
-              Verify and sign in <span>→</span>
+              {t("login.verifySignIn")} <span>→</span>
             </button>
             <button
               type="button"
@@ -170,19 +172,19 @@ export function Login({ toggle, enter }) {
               }}
               className="secondary"
             >
-              Back to sign in
+              {t("login.backToSignIn")}
             </button>
           </form>
           <p>
             <a className="pdf-link" href="/track">
-              Customer parcel tracking / पार्सल ट्रैकिंग
+              {t("login.customerTracking")}
             </a>
           </p>
           <p role="alert" id="auth-error" className="error">
             {error}
           </p>
           <p className="help">
-            Need access? Contact your branch administrator.
+            {t("login.needAccess")}
           </p>
         </div>
       </section>
@@ -190,9 +192,10 @@ export function Login({ toggle, enter }) {
   );
 }
 export function Password() {
+  const { t } = useTranslation();
   const { busy, error, submit } = useSubmit(async (data) => {
     if (data.newPassword !== data.confirmPassword)
-      throw Error("Passwords do not match.");
+      throw Error(t("password.mismatch"));
     await api("account/password", {
       currentPassword: data.currentPassword,
       newPassword: data.newPassword,
@@ -201,15 +204,15 @@ export function Password() {
   });
   return (
     <section id="account-page" className="panel master-editor account-page">
-      <p className="eyebrow">EMPLOYEE SECURITY</p>
-      <h1>Change password</h1>
+      <p className="eyebrow">{t("password.eyebrow")}</p>
+      <h1>{t("password.title")}</h1>
       <p className="muted" id="account-description">
-        Choose a strong, unique password.
+        {t("password.subtitle")}
       </p>
       <form id="password-form" onSubmit={submit}>
         <div className="form-grid">
           <label>
-            Current password
+            {t("password.current")}
             <input
               type="password"
               name="currentPassword"
@@ -219,7 +222,7 @@ export function Password() {
             />
           </label>
           <label>
-            New password
+            {t("password.new")}
             <input
               type="password"
               name="newPassword"
@@ -230,7 +233,7 @@ export function Password() {
             />
           </label>
           <label>
-            Confirm new password
+            {t("password.confirm")}
             <input
               type="password"
               name="confirmPassword"
@@ -246,7 +249,7 @@ export function Password() {
         </p>
         <div className="form-actions">
           <button className="primary" type="submit" disabled={busy}>
-            Change password & sign in again
+            {t("password.submit")}
           </button>
         </div>
       </form>
@@ -254,6 +257,7 @@ export function Password() {
   );
 }
 export function Tracking() {
+  const { t } = useTranslation();
   const [result, setResult] = useState(null);
   const { busy, error, submit } = useSubmit(async (data) => {
     setResult(null);
@@ -266,21 +270,23 @@ export function Tracking() {
   });
   return (
     <main className="login-card customer-card">
-      <div className="wordmark">
-        <img
-          className="mark real-logo"
-          src="/assets/timex-logo.jpg"
-          alt="TimeX logo"
-        />
-        <span>
-          TimeX <small>LOGISTICS</small>
-        </span>
+      <div className="panel-head">
+        <div className="wordmark">
+          <img
+            className="mark real-logo"
+            src="/assets/timex-logo.jpg"
+            alt="TimeX logo"
+          />
+          <span>
+            TimeX <small>LOGISTICS</small>
+          </span>
+        </div>
+        <LanguageSwitcher />
       </div>
-      <p className="eyebrow">CUSTOMER TRACKING · पार्सल की स्थिति</p>
-      <h1>Track your parcel</h1>
+      <p className="eyebrow">{t("track.eyebrow")}</p>
+      <h1>{t("track.title")}</h1>
       <p className="muted">
-        Enter the bilty number exactly as printed and the private tracking code
-        supplied by TimeX.
+        {t("track.subtitle")}
       </p>
       <form
         id="customer-track-form"
@@ -289,11 +295,11 @@ export function Tracking() {
         autoComplete="off"
       >
         <label>
-          Bilty number / बिल्टी नंबर
+          {t("track.biltyNo")}
           <input name="bilty" required maxLength="32" spellCheck="false" />
         </label>
         <label>
-          Tracking code / ट्रैकिंग कोड
+          {t("track.trackingCode")}
           <input
             name="code"
             type="password"
@@ -305,7 +311,7 @@ export function Tracking() {
           />
         </label>
         <button className="primary" type="submit" disabled={busy}>
-          Check shipment status
+          {t("track.checkBtn")}
         </button>
       </form>
       <p id="customer-track-message" role="alert" className="error">
@@ -320,11 +326,10 @@ export function Tracking() {
         {result && (
           <>
             <h2>{result.status}</h2>
-            <p>Bilty {result.bilty}</p>
-            <p>Destination {result.destination}</p>
+            <p>{t("track.biltyNo")}: {result.bilty}</p>
+            <p>{t("dash.colDestination")}: {result.destination}</p>
             {result.updatedAt && (
               <p>
-                Updated{" "}
                 {new Date(result.updatedAt).toLocaleString("en-IN", {
                   timeZone: "Asia/Kolkata",
                 })}{" "}
@@ -335,11 +340,10 @@ export function Tracking() {
         )}
       </section>
       <p className="help">
-        This shows confirmed shipment updates, not live vehicle location. For
-        help, contact your booking branch.
+        {t("track.help")}
       </p>
       <a className="secondary pdf-link" href="/">
-        Employee sign in
+        {t("track.employeeSignIn")}
       </a>
     </main>
   );

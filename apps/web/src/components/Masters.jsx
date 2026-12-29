@@ -1,6 +1,8 @@
 import React, { useState, useDeferredValue } from "react";
 import { api, useData } from "../api/client.js";
+import { useTranslation } from "../i18n/index.jsx";
 export default function Masters({ employee, page, revision }) {
+  const { t } = useTranslation();
   const branches = page === "Branches",
     path = branches ? "branches" : "employees",
     owner = employee.role === "owner";
@@ -14,7 +16,7 @@ export default function Masters({ employee, page, revision }) {
   const query = useDeferredValue(search.trim().toLowerCase());
   if (error || options.error)
     return <p role="alert">{error || options.error}</p>;
-  if (!data || (!branches && !options.data)) return <p>Loading records…</p>;
+  if (!data || (!branches && !options.data)) return <p>{t("masters.loading")}</p>;
   const records = data[path].filter(
     (r) =>
       (!status || String(r.active) === status) &&
